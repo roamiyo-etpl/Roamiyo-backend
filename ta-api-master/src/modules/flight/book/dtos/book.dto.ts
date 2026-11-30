@@ -367,13 +367,13 @@ export class ContactInfo {
     @IsString()
     mobileCountryCode: string;
 
-    @ApiProperty({
-        description: 'Postal/ZIP code',
+    /** Optional and not type-checked; the TBO mapper stringifies it and skips it when blank. */
+    @ApiPropertyOptional({
+        description: 'Postal/ZIP code (optional)',
         example: '10001',
     })
-    @IsNotEmpty()
-    @IsString()
-    postalCode: string;
+    @IsOptional()
+    postalCode?: string | number;
 }
 
 /** Values are not type-checked so older app builds never get rejected; the TBO mapper stringifies them. */

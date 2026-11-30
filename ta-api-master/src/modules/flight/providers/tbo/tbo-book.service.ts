@@ -1413,6 +1413,18 @@ export class TboBookService {
     const trimOrEmpty = (v: unknown) => (v == null ? "" : String(v).trim());
     const billingAddress = trimOrEmpty(bookReq?.billing_details?.address);
     const billingCity = trimOrEmpty(bookReq?.billing_details?.city);
+    // Used when neither billing_details.address nor a GST address is sent. Postal code is optional,
+    // so blank parts are skipped; TBO always gets a non-empty AddressLine1 (city, country at minimum).
+    const postalCode =
+      trimOrEmpty(bookReq?.contact?.postalCode) || trimOrEmpty(bookReq?.billing_details?.pincode);
+    const fallbackAddress = (pax) =>
+      [
+        billingCity || trimOrEmpty(pax?.city?.name) || "Mumbai",
+        trimOrEmpty(pax?.countryName) || trimOrEmpty(pax?.country?.name) || "India",
+        postalCode,
+      ]
+        .filter(Boolean)
+        .join(", ");
     const contactMobile = trimOrEmpty(bookReq?.contact?.mobile);
     const contactMobileCountryCode = trimOrEmpty(bookReq?.contact?.mobileCountryCode);
     const legAirlineCode =
@@ -1463,7 +1475,7 @@ export class TboBookService {
         AddressLine1:
           billingAddress ||
           trimOrEmpty(bookReq?.gst?.gstCompanyAddress) ||
-          `${element?.city?.name || ""}, ${element?.country?.name || ""}, ${bookReq?.contact?.postalCode}`,
+          fallbackAddress(element),
         AddressLine2: "",
         City: billingCity || element?.city?.name || 'Mumbai',
         CountryName: element?.countryName || element?.country?.name || 'India',
