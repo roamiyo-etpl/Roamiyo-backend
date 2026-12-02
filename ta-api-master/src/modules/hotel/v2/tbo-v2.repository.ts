@@ -21,6 +21,36 @@ export class TboV2Repository extends TboRepository {
         super(v2HotelMasterRepo, v2HotelListRepo);
     }
 
+    /**
+     * Map view: hotel codes inside the rectangle (sw..ne), nearest to `center` first, at most `limit`.
+     * Uses idx_tbo_hotel_list_lat_lng.
+     */
+    async findHotelCodesInBounds(
+        bounds: { ne: { lat: number; lng: number }; sw: { lat: number; lng: number } },
+        center: { lat: number; lng: number },
+        limit: number,
+    ): Promise<string[]> {
+        try {
+            const lngScale = Math.cos((center.lat * Math.PI) / 180) ** 2;
+            const rows = await this.v2HotelListRepo
+                .createQueryBuilder('hotel')
+                .select('hotel.tboHotelId', 'code')
+                .where('hotel.latitude BETWEEN :swLat AND :neLat', { swLat: bounds.sw.lat, neLat: bounds.ne.lat })
+                .andWhere('hotel.longitude BETWEEN :swLng AND :neLng', { swLng: bounds.sw.lng, neLng: bounds.ne.lng })
+                // Flat distance is enough for ordering inside a <= 50 km box
+                .orderBy(
+                    `(hotel.latitude - ${Number(center.lat)}) ^ 2 + ${lngScale} * (hotel.longitude - ${Number(center.lng)}) ^ 2`,
+                    'ASC',
+                )
+                .limit(limit)
+                .getRawMany<{ code: string }>();
+            return rows.map((row) => row.code).filter(Boolean);
+        } catch (error) {
+            console.error('Error finding hotels in map bounds (v2):', error);
+            throw new BadRequestException('Failed to find hotels in the map area');
+        }
+    }
+
     async findHotelsByHotelCode(hotelCodes: string[]): Promise<any[]> {
         try {
             if (!hotelCodes || hotelCodes.length === 0) {
