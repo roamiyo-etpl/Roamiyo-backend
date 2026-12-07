@@ -84,6 +84,17 @@ export class TboHotelAdditionalDetailsEntity {
     @Column({ name: 'terminals', type: 'jsonb', nullable: true })
     terminals: [];
 
+    /** TBO CheckInTime as sent, e.g. "15:00:00" or "3:00 PM" */
+    @Column({ name: 'check_in_time', type: 'varchar', length: 20, nullable: true })
+    checkInTime: string | null;
+
+    @Column({ name: 'check_out_time', type: 'varchar', length: 20, nullable: true })
+    checkOutTime: string | null;
+
+    /** TBO HotelFees: { Optional: [...], Mandatory: [...] } */
+    @Column({ name: 'hotel_fees', type: 'jsonb', nullable: true })
+    hotelFees: any;
+
     @Column({ name: 'status', type: 'enum', enum: ['PENDING', 'COMPLETE'], default: 'PENDING' })
     status: 'PENDING' | 'COMPLETE';
 

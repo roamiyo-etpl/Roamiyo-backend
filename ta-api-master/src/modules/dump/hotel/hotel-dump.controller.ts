@@ -204,9 +204,28 @@ export class HotelDumpController {
         required: false,
         description: 'Only process PENDING hotels of this country (ISO2, e.g. IN).',
     })
-    async dumpHotelInfo(@Headers() headers: Headers, @Query('countryCode') countryCode?: string) {
+    @ApiQuery({
+        name: 'refresh',
+        required: false,
+        description: 'true = fetch again hotels that are already COMPLETE (e.g. to add room details). Needs countryCode. Least recently updated hotels go first.',
+    })
+    @ApiQuery({
+        name: 'limit',
+        required: false,
+        description: 'Max hotels for this run, e.g. 20 for a pilot.',
+    })
+    async dumpHotelInfo(
+        @Headers() headers: Headers,
+        @Query('countryCode') countryCode?: string,
+        @Query('refresh') refresh?: string,
+        @Query('limit') limit?: string,
+    ) {
          try {
-            return await this.hotelDumpService.dumpHotelInfo(headers, countryCode);
+            const parsedLimit = Number(limit);
+            return await this.hotelDumpService.dumpHotelInfo(headers, countryCode, {
+                refresh: refresh === 'true',
+                limit: Number.isInteger(parsedLimit) && parsedLimit > 0 ? parsedLimit : undefined,
+            });
         } catch (error) {
             throw new HttpException(error.message, error.status || HttpStatus.INTERNAL_SERVER_ERROR);
         }
