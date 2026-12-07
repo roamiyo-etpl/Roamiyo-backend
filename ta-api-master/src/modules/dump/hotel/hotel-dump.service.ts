@@ -5,7 +5,7 @@ import { AmenityMappingEntity } from './entities/amenity-mapping.entity';
 import { BoardCodeMasterEntity } from './entities/board-code-master.entity';
 import { BoardCodeMappingEntity } from './entities/board-code-mapping.entity';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In, FindOptionsWhere } from 'typeorm';
+import { Repository, In, ILike, FindOptionsWhere } from 'typeorm';
 import { HotelAutocompleteDto } from './dtos/hotel-autocomplete.dto';
 import { HotelAutocompleteInterface, HotelAutocompleteResponse } from './interfaces/hotel-response.interface';
 import { CommonResponse } from 'src/shared/interfaces/common-response.interface';
@@ -24,12 +24,16 @@ import { Cron } from '@nestjs/schedule';
 import { parser } from 'stream-json';
 import { streamArray } from 'stream-json/streamers/StreamArray';
 import { pick } from 'stream-json/filters/Pick';
-import { parseTboRoomDetails } from 'src/shared/utilities/hotel/tbo-room-content.utility';
+import { hasRoomContent, parseTboRoomDetails } from 'src/shared/utilities/hotel/tbo-room-content.utility';
 
-/** update-hotel-details options: refresh = re-fetch COMPLETE hotels too (needs countryCode), limit = max hotels this run */
+/**
+ * update-hotel-details options: refresh = re-fetch COMPLETE hotels too (needs countryCode),
+ * limit = max hotels this run, city = only hotels whose city contains this text (e.g. "delhi")
+ */
 export interface HotelInfoDumpOptions {
     refresh?: boolean;
     limit?: number;
+    city?: string;
 }
 
 /**
@@ -957,7 +961,7 @@ export class HotelDumpService {
         try {
             // Check pending count (refresh: every hotel of the country)
             const matching = await this.hotelDetailsRepository.count({
-                where: this.hotelsToProcessWhere(countryCode, options.refresh),
+                where: this.hotelsToProcessWhere(countryCode, options.refresh, options.city),
             });
             const totalPending = options.limit ? Math.min(matching, options.limit) : matching;
 
@@ -1014,7 +1018,7 @@ export class HotelDumpService {
 
             //  Fetch PENDING hotels (refresh: all hotels of the country, least recently updated first) - only codes
             const pendingHotels = await this.hotelDetailsRepository.find({
-                where: this.hotelsToProcessWhere(countryCode, options.refresh),
+                where: this.hotelsToProcessWhere(countryCode, options.refresh, options.city),
                 select: ['hotelCode', 'supplierCode'],
                 order: { updatedAt: { direction: 'ASC', nulls: 'FIRST' } },
                 ...(options.limit ? { take: options.limit } : {}),
@@ -1235,8 +1239,8 @@ export class HotelDumpService {
                         }
                     }
 
-                    // 5. TboHotelRoomContentEntity - one row per TBO room (junk/duplicate rooms skipped)
-                    for (const room of parseTboRoomDetails(details.RoomDetails)) {
+                    // 5. TboHotelRoomContentEntity - one row per TBO room; junk/duplicate rooms and rooms with only a name are skipped
+                    for (const room of parseTboRoomDetails(details.RoomDetails).filter(hasRoomContent)) {
                         roomContentEntities.push({
                             hotelCode,
                             supplierCode: 'TBO',
@@ -1297,12 +1301,17 @@ export class HotelDumpService {
 
     /**
      * PENDING hotels, optionally limited to one country (country codes are stored in mixed case).
-     * refresh: every hotel of that country, PENDING or COMPLETE.
+     * refresh: every hotel of that country, PENDING or COMPLETE. city: only hotels whose city contains this text.
      */
-    private hotelsToProcessWhere(countryCode?: string, refresh = false): FindOptionsWhere<TboHotelAdditionalDetailsEntity> {
+    private hotelsToProcessWhere(countryCode?: string, refresh = false, city?: string): FindOptionsWhere<TboHotelAdditionalDetailsEntity> {
         const where: FindOptionsWhere<TboHotelAdditionalDetailsEntity> = refresh ? {} : { status: 'PENDING' };
         if (countryCode) {
             where.countryCode = In([countryCode.toUpperCase(), countryCode.toLowerCase()]);
+        }
+        // City names are stored in many spellings ("New Delhi", "NEW DELHI", "Delhi"), so match case-insensitively on a part
+        const cityText = city?.trim().replace(/[%_\\]/g, '');
+        if (cityText) {
+            where.city = ILike(`%${cityText}%`);
         }
         return where;
     }

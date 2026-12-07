@@ -129,6 +129,15 @@ export function parseTboRoomDetails(roomDetails: any[] | null | undefined): Pars
     return [...rooms.values()];
 }
 
+/**
+ * True when the room has something to show: size, description, images or occupancy.
+ * Most TBO rooms are only a name; saving those only grows the table, and as a name
+ * match they would win over a room that has data.
+ */
+export function hasRoomContent(room: ParsedTboRoom): boolean {
+    return !!(room.roomSizeSqft || room.description || room.roomImages.length || room.maxPax || room.maxAdults);
+}
+
 /** Words that do not tell two rooms apart */
 const STOP_WORDS = new Set(['room', 'rooms', 'non', 'no', 'smoking', 'nonsmoking', 'with', 'and', 'or', 'the', 'a', 'bed', 'beds', 'ad', 'pax']);
 

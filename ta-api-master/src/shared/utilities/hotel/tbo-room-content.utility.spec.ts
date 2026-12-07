@@ -1,6 +1,7 @@
 import {
     bedFromSearchRoomName,
     cleanTboText,
+    hasRoomContent,
     matchTboRoom,
     parseBedType,
     parseOccupancy,
@@ -96,6 +97,25 @@ describe('tbo-room-content.utility', () => {
         });
         it('returns an empty list when RoomDetails is missing', () => {
             expect(parseTboRoomDetails(undefined)).toEqual([]);
+        });
+    });
+
+    describe('hasRoomContent', () => {
+        const [withSize, withPax, nameOnly, withImages] = parseTboRoomDetails([
+            { RoomId: 3163, RoomName: 'Standard Room Residence', RoomSize: '398 ft', RoomDescription: '', imageURL: [] },
+            { RoomId: 5792249, RoomName: 'Room with Double Bed - 2AD | 2Pax', RoomSize: '0 ft', RoomDescription: '', imageURL: [] },
+            { RoomId: 11006990, RoomName: 'Room Lagoon View with Double Bed', RoomSize: '0 ft', RoomDescription: '', imageURL: [] },
+            { RoomId: 5792737, RoomName: 'Deluxe Room with Accessible - 1AD', RoomSize: '0 ft', RoomDescription: '', imageURL: ['img'] },
+        ]);
+
+        it('keeps rooms with size, occupancy or images', () => {
+            expect(hasRoomContent(withSize)).toBe(true);
+            expect(hasRoomContent(withPax)).toBe(true);
+            expect(hasRoomContent(withImages)).toBe(true);
+        });
+        it('skips rooms that only have a name (a bed in the name is not enough)', () => {
+            expect(nameOnly.bedType).toBe('Double Bed');
+            expect(hasRoomContent(nameOnly)).toBe(false);
         });
     });
 

@@ -214,17 +214,24 @@ export class HotelDumpController {
         required: false,
         description: 'Max hotels for this run, e.g. 20 for a pilot.',
     })
+    @ApiQuery({
+        name: 'city',
+        required: false,
+        description: 'Only hotels whose city contains this text, case-insensitive (e.g. delhi = New Delhi, Delhi, NEW DELHI).',
+    })
     async dumpHotelInfo(
         @Headers() headers: Headers,
         @Query('countryCode') countryCode?: string,
         @Query('refresh') refresh?: string,
         @Query('limit') limit?: string,
+        @Query('city') city?: string,
     ) {
          try {
             const parsedLimit = Number(limit);
             return await this.hotelDumpService.dumpHotelInfo(headers, countryCode, {
                 refresh: refresh === 'true',
                 limit: Number.isInteger(parsedLimit) && parsedLimit > 0 ? parsedLimit : undefined,
+                city: city?.trim() || undefined,
             });
         } catch (error) {
             throw new HttpException(error.message, error.status || HttpStatus.INTERNAL_SERVER_ERROR);
