@@ -345,7 +345,6 @@ export class TboRoomService {
                             Array.isArray(room.Name) ? room.Name[0] : room.Name,
                             savedRooms,
                             room.Inclusion || '',
-                            additionalDetails?.amenities || [],
                             hotelImages || [],
                         ),
                     },
@@ -404,6 +403,7 @@ export class TboRoomService {
                 city: hotelData.city || '',
                 country: hotelData.country || '',
                 countryCode: hotelData.countryCode || '',
+                hotelFacilities: additionalDetails?.amenities || [],
                 checkInTime: additionalDetails?.checkInTime || '',
                 checkOutTime: additionalDetails?.checkOutTime || '',
                 hotelFees: additionalDetails?.hotelFees || null,
@@ -547,7 +547,6 @@ export class TboRoomService {
         searchRoomName: string,
         savedRooms: TboHotelRoomContentEntity[],
         inclusion: string,
-        hotelAmenities: any[],
         hotelImages: string[],
     ): RoomDetails {
         const match = matchTboRoom(searchRoomName || '', savedRooms.map((saved) => ({ ...saved, roomName: saved.roomName || '' })));
@@ -579,7 +578,8 @@ export class TboRoomService {
                 : {},
             roomDescription: saved?.description || inclusion,
             propertyType: '',
-            roomFacilities: hotelAmenities,
+            // Hotel amenities are sent once in roomData.hotelFacilities; TBO gives no per-room facility list here
+            roomFacilities: [],
             roomImages: imageRoom?.roomImages?.length ? imageRoom.roomImages : hotelImages,
         };
 
