@@ -28,7 +28,7 @@ import { hasRoomContent, parseTboRoomDetails } from 'src/shared/utilities/hotel/
 import { classifyTboHotelDetailResponse, TBO_BLOCKED_STATUSES } from './utils/tbo-hotel-detail-response.util';
 
 /**
- * update-hotel-details options: refresh = re-fetch COMPLETE hotels too (needs countryCode),
+ * update-hotel-details options: refresh = re-fetch COMPLETE hotels too (all countries when no countryCode),
  * limit = max hotels this run, city = only hotels whose city contains this text (e.g. "delhi")
  */
 export interface HotelInfoDumpOptions {
@@ -953,8 +953,8 @@ export class HotelDumpService {
     async dumpHotelInfo(headers: Headers, countryCode?: string, options: HotelInfoDumpOptions = {}): Promise<any> {
         this.logger.log(`Initiating hotel details dump check...`);
 
-        if (options.refresh && !countryCode) {
-            throw new BadRequestException('countryCode is required when refresh=true');
+        if (options.refresh && !countryCode && !options.city) {
+            this.logger.warn('[HotelDetailDump] refresh=true without countryCode/city: re-fetching hotels of ALL countries');
         }
 
         try {
@@ -1335,7 +1335,7 @@ export class HotelDumpService {
 
     /**
      * PENDING hotels, optionally limited to one country (country codes are stored in mixed case).
-     * refresh: every hotel of that country, PENDING or COMPLETE. city: only hotels whose city contains this text.
+     * refresh: every hotel (of that country, if given), PENDING or COMPLETE. city: only hotels whose city contains this text.
      */
     private hotelsToProcessWhere(countryCode?: string, refresh = false, city?: string): FindOptionsWhere<TboHotelAdditionalDetailsEntity> {
         const where: FindOptionsWhere<TboHotelAdditionalDetailsEntity> = refresh ? {} : { status: 'PENDING' };

@@ -207,7 +207,7 @@ export class HotelDumpController {
     @ApiQuery({
         name: 'refresh',
         required: false,
-        description: 'true = fetch again hotels that are already COMPLETE (e.g. to add room details). Needs countryCode. Least recently updated hotels go first.',
+        description: 'true = fetch again hotels that are already COMPLETE (e.g. to add room details). Without countryCode: all countries. Least recently updated hotels go first, so calling again continues where a stopped run ended.',
     })
     @ApiQuery({
         name: 'limit',
