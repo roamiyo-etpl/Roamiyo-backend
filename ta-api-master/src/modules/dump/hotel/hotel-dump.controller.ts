@@ -177,10 +177,15 @@ export class HotelDumpController {
         name: 'cityCode',
         required: false,
     })
+    @ApiQuery({
+        name: 'countryCode',
+        required: false,
+        description: 'Only process cities of this country (ISO2, e.g. IN). Ignored when cityCode is given.',
+    })
     @HttpCode(HttpStatus.OK)
-    async dumpHotelBasicDetails(@Headers() headers: Headers, @Query('cityCode') cityCode?: string) {
+    async dumpHotelBasicDetails(@Headers() headers: Headers, @Query('cityCode') cityCode?: string, @Query('countryCode') countryCode?: string) {
         try {
-            return await this.hotelDumpService.dumpHotelBasicDetails(headers, cityCode);
+            return await this.hotelDumpService.dumpHotelBasicDetails(headers, cityCode, countryCode);
         } catch (error) {
             throw new HttpException(error.message, error.status || HttpStatus.INTERNAL_SERVER_ERROR);
         }
@@ -194,9 +199,14 @@ export class HotelDumpController {
     @ApiResponse(SWG_UNPROCESSABLE_RESPONSE)
     @ApiResponse(SWG_INTERNAL_SERVER_ERROR_RESPONSE)
     @Get('update-hotel-details')
-    async dumpHotelInfo(@Headers() headers: Headers) {
+    @ApiQuery({
+        name: 'countryCode',
+        required: false,
+        description: 'Only process PENDING hotels of this country (ISO2, e.g. IN).',
+    })
+    async dumpHotelInfo(@Headers() headers: Headers, @Query('countryCode') countryCode?: string) {
          try {
-            return await this.hotelDumpService.dumpHotelInfo(headers);
+            return await this.hotelDumpService.dumpHotelInfo(headers, countryCode);
         } catch (error) {
             throw new HttpException(error.message, error.status || HttpStatus.INTERNAL_SERVER_ERROR);
         }
