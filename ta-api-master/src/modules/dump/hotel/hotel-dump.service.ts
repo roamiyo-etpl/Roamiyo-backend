@@ -25,6 +25,7 @@ import { parser } from 'stream-json';
 import { streamArray } from 'stream-json/streamers/StreamArray';
 import { pick } from 'stream-json/filters/Pick';
 import { hasRoomContent, parseTboRoomDetails } from 'src/shared/utilities/hotel/tbo-room-content.utility';
+import { classifyTboHotelDetailResponse, TBO_BLOCKED_STATUSES } from './utils/tbo-hotel-detail-response.util';
 
 /**
  * update-hotel-details options: refresh = re-fetch COMPLETE hotels too (needs countryCode),
@@ -46,8 +47,6 @@ export class HotelDumpService {
     /* TBO Hoteldetails: parallel calls per group and pause between groups (50 = whole chunk at once, same as before) */
     private static readonly TBO_DETAIL_CONCURRENCY = 50;
     private static readonly TBO_DETAIL_PAUSE_MS = 0;
-    /* TBO refusing us (blocked / bad credentials / rate limit): stop the run instead of hammering */
-    private static readonly TBO_BLOCKED_STATUSES = [401, 403, 429];
     /* Rows per INSERT for room content (one hotel can have ~1000 TBO rooms) */
     private static readonly ROOM_INSERT_CHUNK = 500;
     private terminalsCache: Map<string, any> = new Map();
@@ -998,6 +997,7 @@ export class HotelDumpService {
 
         let processed = 0;
         let failed = 0;
+        let notFound = 0;
 
         try {
 
@@ -1027,6 +1027,7 @@ export class HotelDumpService {
             this.logger.log(`Found ${pendingHotels.length} pending hotels to process`);
 
             let blockedStatus: number | undefined;
+            let blockedMessage = '';
 
             // Process in chunks of 50
             const chunkSize = 50; // Using 50 to avoid overloading TBO with concurrent requests
@@ -1040,9 +1041,10 @@ export class HotelDumpService {
 
                 if (result.blockedStatus) {
                     blockedStatus = result.blockedStatus;
+                    blockedMessage = result.blockedMessage || `HTTP ${result.blockedStatus}`;
                     this.logger.error(
-                        `[HotelDetailDump] TBO refused the request (HTTP ${result.blockedStatus}). Our IP is probably blocked or rate-limited by TBO. ` +
-                            `Stopping the run; ${pendingHotels.length - i} hotels stay PENDING. Contact TBO, then call update-hotel-details again.`,
+                        `[HotelDetailDump] TBO refused the request (${blockedMessage}). Bad credentials, or our IP is blocked / rate-limited by TBO. ` +
+                            `Stopping the run; ${pendingHotels.length - i} hotels not processed. Contact TBO, then call update-hotel-details again.`,
                     );
                     break;
                 }
@@ -1057,12 +1059,14 @@ export class HotelDumpService {
 
                         if (subResult.blockedStatus) {
                             blockedStatus = subResult.blockedStatus;
+                            blockedMessage = subResult.blockedMessage || `HTTP ${subResult.blockedStatus}`;
                             break;
                         }
 
                         if (subResult.success) {
                             processed += subResult.processed;
                             failed += subResult.failed;
+                            notFound += subResult.notFound;
                         } else {
                             this.logger.error(`Sub-chunk starting at ${i + j} failed. Skipping.`);
                             failed += subChunk.length;
@@ -1070,22 +1074,25 @@ export class HotelDumpService {
                     }
                     if (blockedStatus) {
                         this.logger.error(
-                            `[HotelDetailDump] TBO refused the request (HTTP ${blockedStatus}). Our IP is probably blocked or rate-limited by TBO. ` +
-                                `Stopping the run; remaining hotels stay PENDING. Contact TBO, then call update-hotel-details again.`,
+                            `[HotelDetailDump] TBO refused the request (${blockedMessage}). Bad credentials, or our IP is blocked / rate-limited by TBO. ` +
+                                `Stopping the run; remaining hotels not processed. Contact TBO, then call update-hotel-details again.`,
                         );
                         break;
                     }
                 } else {
                     processed += result.processed;
                     failed += result.failed;
+                    notFound += result.notFound;
                 }
 
-                this.logger.log(`[HotelDetailDump] Processed ${processed}/${pendingHotels.length} hotels. (Chunk ${i + 1}-${Math.min(i + chunkSize, pendingHotels.length)})`);
+                this.logger.log(
+                    `[HotelDetailDump] Saved ${processed}, not found at TBO ${notFound}, failed ${failed} of ${pendingHotels.length} hotels. (Chunk ${i + 1}-${Math.min(i + chunkSize, pendingHotels.length)})`,
+                );
             }
 
             const duration = Date.now() - startTime;
             this.logger.log(
-                `Background Hotel details dump ${blockedStatus ? `STOPPED (TBO HTTP ${blockedStatus})` : 'completed'} in ${duration}ms. Processed: ${processed}, Failed: ${failed}`,
+                `Background Hotel details dump ${blockedStatus ? `STOPPED (TBO: ${blockedMessage})` : 'completed'} in ${duration}ms. Processed: ${processed}, Not found at TBO: ${notFound}, Failed: ${failed}`,
             );
 
         } catch (error: any) {
@@ -1099,7 +1106,7 @@ export class HotelDumpService {
         hotels: any[],
         endpoint: string,
         auth: any,
-    ): Promise<{ success: boolean; processed: number; failed: number; blockedStatus?: number }> {
+    ): Promise<{ success: boolean; processed: number; failed: number; notFound: number; blockedStatus?: number; blockedMessage?: string }> {
         let localProcessed = 0;
         let localFailed = 0;
         try {
@@ -1115,7 +1122,7 @@ export class HotelDumpService {
                         // IsRoomDetailRequired: TBO adds RoomDetails[] (room name, size, description, images)
                         Http.httpRequestTBOHotel('POST', endpoint, { Hotelcodes: code, Language: 'en', IsRoomDetailRequired: true }, auth).catch((e) => {
                             const status = e?.response?.status;
-                            if (HotelDumpService.TBO_BLOCKED_STATUSES.includes(status)) {
+                            if (TBO_BLOCKED_STATUSES.includes(status)) {
                                 blockedStatus = status;
                             }
                             return null;
@@ -1124,20 +1131,47 @@ export class HotelDumpService {
                 );
                 batchResponses.push(...groupResponses);
                 if (blockedStatus) {
-                    return { success: false, processed: 0, failed: requestedCodes.length, blockedStatus };
+                    return { success: false, processed: 0, failed: requestedCodes.length, notFound: 0, blockedStatus, blockedMessage: `HTTP ${blockedStatus}` };
                 }
                 await new Promise((resolve) => setTimeout(resolve, HotelDumpService.TBO_DETAIL_PAUSE_MS));
             }
 
-            const allDetails = batchResponses
-                .filter(res => res && res.HotelDetails && Array.isArray(res.HotelDetails) && res.HotelDetails.length > 0)
-                .map(res => res.HotelDetails[0]);
-
-            if (allDetails.length === 0) {
-                return { success: false, processed: 0, failed: requestedCodes.length };
+            // Sort each answer: hotel found / TBO has no content for it / TBO refuses us (error inside a 200 body) / call failed
+            const allDetails: any[] = [];
+            const notFoundCodes: string[] = [];
+            const noResponseCodes: string[] = [];
+            let notFoundMessage = '';
+            for (let k = 0; k < requestedCodes.length; k++) {
+                const outcome = classifyTboHotelDetailResponse(batchResponses[k]);
+                if (outcome.kind === 'blocked') {
+                    return { success: false, processed: 0, failed: requestedCodes.length, notFound: 0, blockedStatus: outcome.status, blockedMessage: outcome.message };
+                }
+                if (outcome.kind === 'found') allDetails.push(outcome.details);
+                if (outcome.kind === 'notFound') {
+                    notFoundCodes.push(requestedCodes[k]);
+                    notFoundMessage = notFoundMessage || outcome.message;
+                }
+                if (outcome.kind === 'noResponse') noResponseCodes.push(requestedCodes[k]);
             }
 
-            localFailed += requestedCodes.length - allDetails.length;
+            if (notFoundCodes.length > 0) {
+                // Keep the status, but move these hotels to the back of the queue so limit/refresh runs reach other hotels
+                await this.hotelDetailsRepository.update({ hotelCode: In(notFoundCodes) }, { updatedAt: new Date() });
+                this.logger.warn(
+                    `[HotelDetailDump] ${notFoundCodes.length} hotels not found at TBO (TBO: "${notFoundMessage}"), e.g. ${notFoundCodes.slice(0, 5).join(', ')}`,
+                );
+            }
+            if (noResponseCodes.length > 0) {
+                this.logger.warn(`[HotelDetailDump] ${noResponseCodes.length} hotels got no answer from TBO (will be tried again next run), e.g. ${noResponseCodes.slice(0, 5).join(', ')}`);
+            }
+
+            if (allDetails.length === 0) {
+                // Nothing to save. Only a batch where every call failed is worth retrying
+                const allCallsFailed = noResponseCodes.length === requestedCodes.length;
+                return { success: !allCallsFailed, processed: 0, failed: noResponseCodes.length, notFound: notFoundCodes.length };
+            }
+
+            localFailed += noResponseCodes.length;
 
             const codes = allDetails.map(d => String(d.HotelCode));
             const existingMasters = await this.hotelMasterRepository.find({ where: { hotelCode: In(codes) } });
@@ -1292,10 +1326,10 @@ export class HotelDumpService {
                 }
             });
 
-            return { success: true, processed: localProcessed, failed: localFailed };
+            return { success: true, processed: localProcessed, failed: localFailed, notFound: notFoundCodes.length };
         } catch (e) {
             this.logger.warn(`API call failed for batch: ${e.message}`);
-            return { success: false, processed: 0, failed: 0 };
+            return { success: false, processed: 0, failed: 0, notFound: 0 };
         }
     }
 
