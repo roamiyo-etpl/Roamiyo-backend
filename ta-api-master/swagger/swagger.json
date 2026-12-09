@@ -792,7 +792,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/HotelSearchFiltrationDto"
+                "$ref": "#/components/schemas/HotelSearchFiltrationV2Dto"
               }
             }
           }
@@ -1486,6 +1486,210 @@
         ]
       }
     },
+    "/flight/v2/search/start-routing": {
+      "post": {
+        "operationId": "SearchV2Controller_startRouting",
+        "parameters": [
+          {
+            "name": "Currency-Preference",
+            "in": "header",
+            "description": "Please enter preferred currency code. (3 digit currency code)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Ip-Address",
+            "in": "header",
+            "description": "Please enter IP address. (e.g., 127.0.0.1)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Api-version",
+            "in": "header",
+            "description": "Please enter API version.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "v1"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartRoutingV2Dto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful operation"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "404": {
+            "description": "Entity not found"
+          },
+          "422": {
+            "description": "Unprocessable entity"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        },
+        "summary": "Flight search on TBO V11. Returns every result TBO sends (no de-duplication); domestic return IB results in inboundRoute",
+        "tags": [
+          "Flight V2 (TBO V11)"
+        ]
+      }
+    },
+    "/v2/fare-rule": {
+      "post": {
+        "operationId": "FareRuleV2Controller_fareRule",
+        "parameters": [
+          {
+            "name": "Currency-Preference",
+            "in": "header",
+            "description": "Please enter preferred currency code. (3 digit currency code)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Ip-Address",
+            "in": "header",
+            "description": "Please enter IP address. (e.g., 127.0.0.1)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Api-version",
+            "in": "header",
+            "description": "Please enter API version.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "v1"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FareRuleV2Dto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful operation"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "404": {
+            "description": "Entity not found"
+          },
+          "422": {
+            "description": "Unprocessable entity"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        },
+        "summary": "Fare rules + mini fare rules (cancellation / reissue fees) on TBO V11. Accepts the same payload as /flight/revalidate",
+        "tags": [
+          "Flight V2 (TBO V11)"
+        ]
+      }
+    },
+    "/v2/fare-upsell": {
+      "post": {
+        "operationId": "FareUpsellV2Controller_fareUpsell",
+        "parameters": [
+          {
+            "name": "Currency-Preference",
+            "in": "header",
+            "description": "Please enter preferred currency code. (3 digit currency code)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Ip-Address",
+            "in": "header",
+            "description": "Please enter IP address. (e.g., 127.0.0.1)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Api-version",
+            "in": "header",
+            "description": "Please enter API version.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "v1"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FareUpsellV2Dto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful operation"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "404": {
+            "description": "Entity not found"
+          },
+          "422": {
+            "description": "Unprocessable entity"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        },
+        "summary": "Fare options (fare family, inclusions, services) on TBO V11. Call after search, before revalidate; send the chosen option solutionId to revalidate",
+        "tags": [
+          "Flight V2 (TBO V11)"
+        ]
+      }
+    },
     "/dump/hotel/autocomplete": {
       "get": {
         "operationId": "HotelDumpController_getHotelAutocomplete",
@@ -1953,6 +2157,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "countryCode",
+            "required": false,
+            "in": "query",
+            "description": "Only process cities of this country (ISO2, e.g. IN). Ignored when cityCode is given.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2010,6 +2223,42 @@
               "enum": [
                 "v1"
               ]
+            }
+          },
+          {
+            "name": "countryCode",
+            "required": false,
+            "in": "query",
+            "description": "Only process PENDING hotels of this country (ISO2, e.g. IN).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "refresh",
+            "required": false,
+            "in": "query",
+            "description": "true = fetch again hotels that are already COMPLETE (e.g. to add room details). Without countryCode: all countries. Least recently updated hotels go first, so calling again continues where a stopped run ended.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "description": "Max hotels for this run, e.g. 20 for a pilot.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "city",
+            "required": false,
+            "in": "query",
+            "description": "Only hotels whose city contains this text, case-insensitive (e.g. delhi = New Delhi, Delhi, NEW DELHI).",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -3767,6 +4016,58 @@
           "paymentLogId"
         ]
       },
+      "MapPointDto": {
+        "type": "object",
+        "properties": {
+          "lat": {
+            "type": "number",
+            "description": "Latitude",
+            "example": 28.76
+          },
+          "lng": {
+            "type": "number",
+            "description": "Longitude",
+            "example": 77.2
+          }
+        },
+        "required": [
+          "lat",
+          "lng"
+        ]
+      },
+      "MapBoundsDto": {
+        "type": "object",
+        "properties": {
+          "ne": {
+            "description": "Top-right (north-east) corner",
+            "example": {
+              "lat": 28.76,
+              "lng": 77.2
+            },
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MapPointDto"
+              }
+            ]
+          },
+          "sw": {
+            "description": "Bottom-left (south-west) corner",
+            "example": {
+              "lat": 28.715,
+              "lng": 77.14
+            },
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MapPointDto"
+              }
+            ]
+          }
+        },
+        "required": [
+          "ne",
+          "sw"
+        ]
+      },
       "LocationV2Dto": {
         "type": "object",
         "properties": {
@@ -3812,6 +4113,14 @@
             "type": "number",
             "description": "Hotel ID",
             "example": 1863197
+          },
+          "bounds": {
+            "description": "Map view: search only hotels inside this rectangle (radius is ignored). Max 50 km per side",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MapBoundsDto"
+              }
+            ]
           }
         },
         "required": [
@@ -3886,6 +4195,134 @@
           "searchMetadata",
           "searchSetting",
           "sort"
+        ]
+      },
+      "FiltersV2Dto": {
+        "type": "object",
+        "properties": {
+          "priceRange": {
+            "description": "Price range Min and Max (can be array of numbers or array of bucket labels)",
+            "example": [
+              50,
+              200
+            ],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "starRating": {
+            "description": "Array of star rating",
+            "example": [
+              2,
+              4,
+              5
+            ],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "amenities": {
+            "description": "Array of amenities",
+            "example": [
+              "Parking",
+              "Free WiFi"
+            ],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "mealTypes": {
+            "description": "Meal Type Array of string",
+            "example": [
+              "Room_Only",
+              "BreakFast"
+            ],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "neighborhoods": {
+            "description": "Nearborhood location",
+            "example": [
+              "Kalkaji Mandir",
+              "Indira Gandhi International Airport (DEL)"
+            ],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "poi": {
+            "description": "Point of interest",
+            "example": [
+              "Kalkaji Mandir",
+              "Indira Gandhi International Airport (DEL)"
+            ],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "cancellation": {
+            "description": "Cancellation policy",
+            "example": [
+              "refundable",
+              "non-refundable"
+            ],
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "hotelNames": {
+            "description": "Hotel Name",
+            "example": "[\"The Suryaa New Delhi\", \"Moustache Delhi\"]",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "bounds": {
+            "description": "Map view: only hotels of this searchReqId inside the visible map rectangle (no new supplier call)",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MapBoundsDto"
+              }
+            ]
+          }
+        }
+      },
+      "HotelSearchFiltrationV2Dto": {
+        "type": "object",
+        "properties": {
+          "searchReqId": {
+            "type": "string",
+            "description": "This will be the UUID that we receive from the search/initiate",
+            "example": "550e8400-e29b-41d4-a716-446655440000"
+          },
+          "apiEnvironment": {
+            "type": "string",
+            "description": "Environment name",
+            "example": "test"
+          },
+          "sort": {
+            "$ref": "#/components/schemas/FiltrationSortDto"
+          },
+          "pagination": {
+            "$ref": "#/components/schemas/PaginationDto"
+          },
+          "filters": {
+            "$ref": "#/components/schemas/FiltersV2Dto"
+          }
+        },
+        "required": [
+          "searchReqId",
+          "apiEnvironment",
+          "pagination"
         ]
       },
       "SearchAirLegs": {
@@ -4206,6 +4643,25 @@
           "country"
         ]
       },
+      "FrequentFlyer": {
+        "type": "object",
+        "properties": {
+          "frequentFlyerAirlineCode": {
+            "type": "string",
+            "description": "Airline code of the frequent flyer programme",
+            "example": "6E"
+          },
+          "frequentFlyerNumber": {
+            "type": "string",
+            "description": "Frequent flyer number for that airline",
+            "example": "123456789"
+          }
+        },
+        "required": [
+          "frequentFlyerAirlineCode",
+          "frequentFlyerNumber"
+        ]
+      },
       "Passenger": {
         "type": "object",
         "properties": {
@@ -4292,6 +4748,23 @@
             "type": "string",
             "description": "Airline code of the frequent flyer programme. Defaults to the airline of the booked leg when omitted.",
             "example": "6E"
+          },
+          "frequentFlyers": {
+            "description": "Frequent flyer numbers per airline. For each booking the entry matching that leg's airline is sent (domestic round trip on different airlines gets the right number per leg). Takes priority over frequentFlyerNumber.",
+            "example": [
+              {
+                "frequentFlyerAirlineCode": "6E",
+                "frequentFlyerNumber": "123456789"
+              },
+              {
+                "frequentFlyerAirlineCode": "AI",
+                "frequentFlyerNumber": "987654321"
+              }
+            ],
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FrequentFlyer"
+            }
           }
         },
         "required": [
@@ -4357,8 +4830,8 @@
             "example": "+1"
           },
           "postalCode": {
-            "type": "string",
-            "description": "Postal/ZIP code",
+            "type": "object",
+            "description": "Postal/ZIP code (optional)",
             "example": "10001"
           }
         },
@@ -4369,8 +4842,7 @@
           "gender",
           "email",
           "mobile",
-          "mobileCountryCode",
-          "postalCode"
+          "mobileCountryCode"
         ]
       },
       "RouteDetails": {
@@ -5007,6 +5479,127 @@
           "destination",
           "cabinClass",
           "preferredDepartureDate"
+        ]
+      },
+      "StartRoutingV2Dto": {
+        "type": "object",
+        "properties": {
+          "searchAirLegs": {
+            "description": "Array of search air legs",
+            "example": [
+              {
+                "departureDate": "2026-06-15",
+                "origin": "NYC",
+                "destination": "LAX"
+              },
+              {
+                "departureDate": "2026-06-20",
+                "origin": "LAX",
+                "destination": "NYC"
+              }
+            ],
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchAirLegs"
+            }
+          },
+          "travelPreferences": {
+            "description": "Array of travel preferences",
+            "example": [
+              {
+                "maxStopsQuantity": 2,
+                "cabinClass": "Economy",
+                "airTripType": "roundtrip",
+                "nearByAirports": false
+              }
+            ],
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TravelPreference"
+            }
+          },
+          "paxes": {
+            "description": "Array of passenger information",
+            "example": [
+              {
+                "type": "ADT",
+                "quantity": 2
+              }
+            ],
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Paxes"
+            }
+          },
+          "PreferredAirlines": {
+            "type": "object",
+            "description": "Airline codes to search: \"AI\", \"AI,UK\" or [\"AI\",\"UK\"]. Omit, null or empty for all airlines. Note: TBO applies this filter only to GDS airlines.",
+            "example": "AI"
+          },
+          "ResultFareType": {
+            "type": "number",
+            "description": "TBO fare type: 2 Regular, 3 Student (SG, I5, GDS), 4 Armed Force, 5 Senior Citizen (6E, SG). Omit for regular fares.",
+            "example": 2,
+            "enum": [
+              2,
+              3,
+              4,
+              5
+            ]
+          }
+        },
+        "required": [
+          "searchAirLegs",
+          "travelPreferences",
+          "paxes"
+        ]
+      },
+      "FareRuleV2Dto": {
+        "type": "object",
+        "properties": {
+          "solutionId": {
+            "type": "object",
+            "description": "ResultIndex from search. One value, \"OB ||| IB\" (same as revalidate) or [\"OB\", \"IB\"] for domestic return. Max 10.",
+            "example": "OB1[TBO]..."
+          },
+          "trackingId": {
+            "type": "string",
+            "description": "trackingId (TBO TraceId) received in search result.",
+            "example": "bdd3ff73-5ee7-49fc-bafa-34ba0666bfb7"
+          },
+          "searchReqId": {
+            "type": "string",
+            "description": "Search request ID (used to link supplier logs to the search).",
+            "example": "efc080e1-3989-427d-abd4-edc7c04d27ab"
+          }
+        },
+        "required": [
+          "solutionId",
+          "trackingId"
+        ]
+      },
+      "FareUpsellV2Dto": {
+        "type": "object",
+        "properties": {
+          "solutionId": {
+            "type": "object",
+            "description": "ResultIndex from search. One value, \"OB ||| IB\" (same as revalidate) or [\"OB\", \"IB\"] for domestic return. Max 10.",
+            "example": "OB1[TBO]..."
+          },
+          "trackingId": {
+            "type": "string",
+            "description": "trackingId (TBO TraceId) received in search result.",
+            "example": "bdd3ff73-5ee7-49fc-bafa-34ba0666bfb7"
+          },
+          "searchReqId": {
+            "type": "string",
+            "description": "Search request ID (used to link supplier logs to the search).",
+            "example": "efc080e1-3989-427d-abd4-edc7c04d27ab"
+          }
+        },
+        "required": [
+          "solutionId",
+          "trackingId"
         ]
       },
       "HotelDetailRequestDto": {
