@@ -18,7 +18,7 @@ import {
 } from 'src/shared/constants/standard-api-responses.constant';
 import { throwHotelApiError } from 'src/shared/utilities/hotel/hotel-error.utility';
 import { HotelSearchCheckResultsDto } from '../search/dtos/hotel-search-check-results.dto';
-import { HotelSearchFiltrationDto } from '../search/dtos/hotel-search-filtration.dto';
+import { HotelSearchFiltrationV2Dto } from './dtos/hotel-search-filtration-v2.dto';
 import { InitiateResultResponse } from '../search/interfaces/initiate-result-response.interface';
 import { HotelSearchInitiateV2Dto } from './dtos/hotel-search-initiate-v2.dto';
 import { HotelAutocompleteV2Dto } from './dtos/hotel-autocomplete-v2.dto';
@@ -94,7 +94,7 @@ export class SearchV2Controller {
     @ApiResponse(SWG_INTERNAL_SERVER_ERROR_RESPONSE)
     @HttpCode(HttpStatus.OK)
     @Post('search/filtration')
-    async filtration(@Body() hotelSearchFiltrationDto: HotelSearchFiltrationDto, @Headers() headers): Promise<InitiateResultResponse> {
+    async filtration(@Body() hotelSearchFiltrationDto: HotelSearchFiltrationV2Dto, @Headers() headers): Promise<InitiateResultResponse> {
         try {
             return await this.searchV2Service.searchFiltration(hotelSearchFiltrationDto, headers);
         } catch (error: unknown) {

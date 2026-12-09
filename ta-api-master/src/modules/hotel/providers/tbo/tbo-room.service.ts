@@ -12,6 +12,9 @@ import { Generic } from 'src/shared/utilities/flight/generic.utility';
 import { HotelProviderUtility } from 'src/shared/utilities/hotel/hotel-provider.utility';
 import { HotelPrice } from '../../search/interfaces/initiate-result-response.interface';
 import { throwHotelApiError } from 'src/shared/utilities/hotel/hotel-error.utility';
+import { TboHotelRoomContentEntity } from 'src/modules/dump/hotel/entities/tbo-hotel-room-content.entity';
+import { RoomDetails } from '../../room/interfaces/room-list-response.interface';
+import { bedFromSearchRoomName, matchTboRoom, viewFromSearchRoomName } from 'src/shared/utilities/hotel/tbo-room-content.utility';
 
 /**
  * TBO Hotel Room Service
@@ -25,6 +28,8 @@ export class TboRoomService {
         private readonly hotelImagesRepository: Repository<TboHotelImagesEntity>,
         @InjectRepository(TboHotelAdditionalDetailsEntity)
         private readonly hotelDetailsRepository: Repository<TboHotelAdditionalDetailsEntity>,
+        @InjectRepository(TboHotelRoomContentEntity)
+        private readonly roomContentRepository: Repository<TboHotelRoomContentEntity>,
         private readonly tboRepository: TboRepository,
     ) { }
 
@@ -273,10 +278,11 @@ export class TboRoomService {
         const hotelCode = hotelData.hotelCode;
 
         // Fetch additional hotel data in parallel
-        const [hotelDetailsMap, imagesMap] = await Promise.all([
+        const [hotelDetailsMap, imagesMap, savedRooms] = await Promise.all([
             // const [ imagesMap] = await Promise.all([
             this.fetchHotelAdditionalDetails(hotelCode),
             this.fetchHotelImages(hotelCode),
+            this.fetchRoomContent(hotelCode),
         ]);
 
         const additionalDetails = hotelDetailsMap.size > 0 ? Array.from(hotelDetailsMap.values())[0] : null;
@@ -336,21 +342,13 @@ export class TboRoomService {
                         },
                         paymentType: 'PREPAID',
                         boardInfo: room.Inclusion || '',
-                        roomDetails: {
-                            roomCategory: roomName,
-                            roomView: '',
-                            beds: {
-                                suggestedBedType: '',
-                                suggestedBedTypeWithoutNumber: '',
-                                bedsArr: [],
-                            },
-                            bathroomType: '',
-                            roomArea: {},
-                            roomDescription: room.Inclusion || '',
-                            propertyType: '',
-                            roomFacilities: additionalDetails?.amenities || [],
-                            roomImages: hotelImages || [],
-                        },
+                        roomDetails: this.buildRoomDetails(
+                            roomName,
+                            Array.isArray(room.Name) ? room.Name[0] : room.Name,
+                            savedRooms,
+                            room.Inclusion || '',
+                            hotelImages || [],
+                        ),
                     },
                 ],
                 roomName,
@@ -407,6 +405,10 @@ export class TboRoomService {
                 city: hotelData.city || '',
                 country: hotelData.country || '',
                 countryCode: hotelData.countryCode || '',
+                hotelFacilities: additionalDetails?.amenities || [],
+                checkInTime: additionalDetails?.checkInTime || '',
+                checkOutTime: additionalDetails?.checkOutTime || '',
+                hotelFees: additionalDetails?.hotelFees || null,
                 roomCount: roomList.length,
                 roomList,
             },
@@ -516,6 +518,77 @@ export class TboRoomService {
             console.error('Error fetching hotel images:', error);
             return new Map();
         }
+    }
+
+    /**
+     * Room content saved by the hotel details dump (TBO Hoteldetails with IsRoomDetailRequired)
+     * @param hotelCode - TBO hotel code
+     * @returns Saved rooms of the hotel, empty when the hotel has not been dumped with room details
+     */
+    private async fetchRoomContent(hotelCode: string): Promise<TboHotelRoomContentEntity[]> {
+        try {
+            return await this.roomContentRepository.find({
+                where: { hotelCode, supplierCode: 'TBO' },
+                select: ['roomCode', 'roomName', 'description', 'roomSizeSqft', 'roomSizeSqm', 'bedType', 'roomView', 'maxAdults', 'maxPax', 'roomImages'],
+            });
+        } catch (error) {
+            console.error('Error fetching hotel room content:', error);
+            return [];
+        }
+    }
+
+    /**
+     * Room details for one TBO Search room: the saved room is found by name
+     * (TBO gives no shared id between Search and Hoteldetails). Without a match the
+     * hotel images and empty fields are sent, as before.
+     * @param roomName - Room name as sent to the client
+     * @param searchRoomName - TBO Search Rooms[].Name[0], e.g. "Deluxe Room, 1 King Bed, Balcony"
+     */
+    private buildRoomDetails(
+        roomName: string,
+        searchRoomName: string,
+        savedRooms: TboHotelRoomContentEntity[],
+        inclusion: string,
+        hotelImages: string[],
+    ): RoomDetails {
+        const match = matchTboRoom(searchRoomName || '', savedRooms.map((saved) => ({ ...saved, roomName: saved.roomName || '' })));
+        const saved = match?.room;
+        const sizeRoom = saved?.roomSizeSqft ? saved : match?.sizeFrom;
+        const imageRoom = saved?.roomImages?.length ? saved : match?.imagesFrom;
+
+        // Bed of the rate itself (Search name) is more exact than the saved room's "1 King or 2 Twin"
+        const bedText = bedFromSearchRoomName(searchRoomName) || saved?.bedType || '';
+        const bedsArr = /\bor\b/i.test(bedText)
+            ? []
+            : bedText
+                  .split(/\s*(?:,|\band\b)\s*/i)
+                  .map((part) => part.match(/^(\d+)\s+(.+)$/))
+                  .filter((parts): parts is RegExpMatchArray => !!parts)
+                  .map((parts) => ({ count: Number(parts[1]), type: parts[2].trim() }));
+
+        const roomDetails: RoomDetails = {
+            roomCategory: roomName,
+            roomView: viewFromSearchRoomName(searchRoomName) || saved?.roomView || '',
+            beds: {
+                suggestedBedType: bedText,
+                suggestedBedTypeWithoutNumber: bedText.replace(/\b\d+\s+/g, '').trim(),
+                bedsArr,
+            },
+            bathroomType: '',
+            roomArea: sizeRoom?.roomSizeSqft
+                ? { sqft: sizeRoom.roomSizeSqft, sqm: sizeRoom.roomSizeSqm, display: `${sizeRoom.roomSizeSqft} sq ft` }
+                : {},
+            roomDescription: saved?.description || inclusion,
+            propertyType: '',
+            // Hotel amenities are sent once in roomData.hotelFacilities; TBO gives no per-room facility list here
+            roomFacilities: [],
+            roomImages: imageRoom?.roomImages?.length ? imageRoom.roomImages : hotelImages,
+        };
+
+        if (saved?.maxPax || saved?.maxAdults) {
+            roomDetails.maxOccupancy = { adults: saved.maxAdults ?? null, total: saved.maxPax ?? null };
+        }
+        return roomDetails;
     }
 
     /**

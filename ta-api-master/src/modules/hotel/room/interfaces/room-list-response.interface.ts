@@ -16,6 +16,13 @@ export interface RoomData {
     city: string;
     country: string;
     countryCode: string;
+    /** Hotel amenities (TBO HotelFacilities), sent once here instead of in every room */
+    hotelFacilities?: string[];
+    /** Hotel check-in / check-out time as TBO sends it, e.g. "15:00:00" or "3:00 PM" ('' when unknown) */
+    checkInTime?: string;
+    checkOutTime?: string;
+    /** TBO HotelFees: { Optional: [...], Mandatory: [...] } (null when unknown) */
+    hotelFees?: Record<string, any> | null;
     roomCount: number;
     roomList: RoomList[];
 }
@@ -78,8 +85,11 @@ export interface RoomDetails {
     // maxGuestAllowed: Record<string, any>;
     roomDescription?: string;
     propertyType?: string;
+    /** Room-level facilities; empty for TBO (hotel amenities are in roomData.hotelFacilities) */
     roomFacilities: any[];
     roomImages: any[];
+    /** Only sent when TBO gives occupancy ("2AD | 3Pax" or "Sleeps 3") */
+    maxOccupancy?: { adults: number | null; total: number | null };
 }
 
 export interface Beds {

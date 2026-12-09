@@ -3,6 +3,7 @@ import { Type } from 'class-transformer';
 import { IsDateString, IsEnum, IsInt, IsNotEmpty, IsOptional, IsPositive, IsString, ValidateNested } from 'class-validator';
 import { RadiusUnit } from 'src/shared/enums/hotel/hotel.enum';
 import { GeoLocationDto, RoomDto, SearchMetaDataDto, SearchSettingDto, SortDto } from '../../search/dtos/hotel-search-initiate.dto';
+import { MapBoundsDto } from './map-bounds.dto';
 
 /**
  * v2 location: geoLocation is needed for a city search only. A hotel search sends HotelCodes instead.
@@ -48,6 +49,15 @@ export class LocationV2Dto {
     @IsOptional()
     @IsInt()
     hotelId?: number;
+
+    @ApiPropertyOptional({
+        type: MapBoundsDto,
+        description: 'Map view: search only hotels inside this rectangle (radius is ignored). Max 50 km per side',
+    })
+    @IsOptional()
+    @ValidateNested()
+    @Type(() => MapBoundsDto)
+    bounds?: MapBoundsDto;
 }
 
 export class SearchCriteriaV2Dto {

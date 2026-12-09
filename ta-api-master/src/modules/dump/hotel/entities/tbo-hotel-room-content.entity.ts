@@ -28,10 +28,10 @@ export class TboHotelRoomContentEntity {
     minPax: number;
 
     @Column({ name: 'max_pax', type: 'int', nullable: true })
-    maxPax: number;
+    maxPax: number | null;
 
     @Column({ name: 'max_adults', type: 'int', nullable: true })
-    maxAdults: number;
+    maxAdults: number | null;
 
     @Column({ name: 'max_children', type: 'int', nullable: true })
     maxChildren: number;
@@ -40,7 +40,7 @@ export class TboHotelRoomContentEntity {
     minAdults: number;
 
     @Column({ name: 'description', type: 'text', nullable: true })
-    description: string;
+    description: string | null;
 
     @Column({ name: 'type_code', type: 'varchar', length: 50, nullable: true })
     typeCode: string;
@@ -62,6 +62,28 @@ export class TboHotelRoomContentEntity {
 
     @Column({ name: 'pms_room_code', type: 'varchar', length: 100, nullable: true })
     pmsRoomCode: string;
+
+    /** TBO RoomDetails[].RoomName */
+    @Column({ name: 'room_name', type: 'varchar', length: 255, nullable: true })
+    roomName: string;
+
+    @Column({ name: 'room_size_sqft', type: 'int', nullable: true })
+    roomSizeSqft: number | null;
+
+    @Column({ name: 'room_size_sqm', type: 'int', nullable: true })
+    roomSizeSqm: number | null;
+
+    /** e.g. "1 King Bed or 2 Twin Beds" */
+    @Column({ name: 'bed_type', type: 'varchar', length: 255, nullable: true })
+    bedType: string | null;
+
+    /** e.g. "sea view" */
+    @Column({ name: 'room_view', type: 'varchar', length: 255, nullable: true })
+    roomView: string | null;
+
+    /** TBO RoomDetails[].imageURL (duplicates removed) */
+    @Column({ name: 'room_images', type: 'jsonb', nullable: true })
+    roomImages: string[] | null;
 
     @CreateDateColumn({ name: 'created_at', type: 'timestamptz', nullable: true })
     createdAt: Date;

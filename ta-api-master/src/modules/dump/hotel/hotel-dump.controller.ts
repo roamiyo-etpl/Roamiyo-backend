@@ -177,10 +177,15 @@ export class HotelDumpController {
         name: 'cityCode',
         required: false,
     })
+    @ApiQuery({
+        name: 'countryCode',
+        required: false,
+        description: 'Only process cities of this country (ISO2, e.g. IN). Ignored when cityCode is given.',
+    })
     @HttpCode(HttpStatus.OK)
-    async dumpHotelBasicDetails(@Headers() headers: Headers, @Query('cityCode') cityCode?: string) {
+    async dumpHotelBasicDetails(@Headers() headers: Headers, @Query('cityCode') cityCode?: string, @Query('countryCode') countryCode?: string) {
         try {
-            return await this.hotelDumpService.dumpHotelBasicDetails(headers, cityCode);
+            return await this.hotelDumpService.dumpHotelBasicDetails(headers, cityCode, countryCode);
         } catch (error) {
             throw new HttpException(error.message, error.status || HttpStatus.INTERNAL_SERVER_ERROR);
         }
@@ -194,9 +199,40 @@ export class HotelDumpController {
     @ApiResponse(SWG_UNPROCESSABLE_RESPONSE)
     @ApiResponse(SWG_INTERNAL_SERVER_ERROR_RESPONSE)
     @Get('update-hotel-details')
-    async dumpHotelInfo(@Headers() headers: Headers) {
+    @ApiQuery({
+        name: 'countryCode',
+        required: false,
+        description: 'Only process PENDING hotels of this country (ISO2, e.g. IN).',
+    })
+    @ApiQuery({
+        name: 'refresh',
+        required: false,
+        description: 'true = fetch again hotels that are already COMPLETE (e.g. to add room details). Without countryCode: all countries. Least recently updated hotels go first, so calling again continues where a stopped run ended.',
+    })
+    @ApiQuery({
+        name: 'limit',
+        required: false,
+        description: 'Max hotels for this run, e.g. 20 for a pilot.',
+    })
+    @ApiQuery({
+        name: 'city',
+        required: false,
+        description: 'Only hotels whose city contains this text, case-insensitive (e.g. delhi = New Delhi, Delhi, NEW DELHI).',
+    })
+    async dumpHotelInfo(
+        @Headers() headers: Headers,
+        @Query('countryCode') countryCode?: string,
+        @Query('refresh') refresh?: string,
+        @Query('limit') limit?: string,
+        @Query('city') city?: string,
+    ) {
          try {
-            return await this.hotelDumpService.dumpHotelInfo(headers);
+            const parsedLimit = Number(limit);
+            return await this.hotelDumpService.dumpHotelInfo(headers, countryCode, {
+                refresh: refresh === 'true',
+                limit: Number.isInteger(parsedLimit) && parsedLimit > 0 ? parsedLimit : undefined,
+                city: city?.trim() || undefined,
+            });
         } catch (error) {
             throw new HttpException(error.message, error.status || HttpStatus.INTERNAL_SERVER_ERROR);
         }

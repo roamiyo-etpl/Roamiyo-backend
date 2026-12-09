@@ -5,7 +5,7 @@ import { AmenityMappingEntity } from './entities/amenity-mapping.entity';
 import { BoardCodeMasterEntity } from './entities/board-code-master.entity';
 import { BoardCodeMappingEntity } from './entities/board-code-mapping.entity';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In } from 'typeorm';
+import { Repository, In, ILike, FindOptionsWhere } from 'typeorm';
 import { HotelAutocompleteDto } from './dtos/hotel-autocomplete.dto';
 import { HotelAutocompleteInterface, HotelAutocompleteResponse } from './interfaces/hotel-response.interface';
 import { CommonResponse } from 'src/shared/interfaces/common-response.interface';
@@ -24,6 +24,18 @@ import { Cron } from '@nestjs/schedule';
 import { parser } from 'stream-json';
 import { streamArray } from 'stream-json/streamers/StreamArray';
 import { pick } from 'stream-json/filters/Pick';
+import { hasRoomContent, parseTboRoomDetails } from 'src/shared/utilities/hotel/tbo-room-content.utility';
+import { classifyTboHotelDetailResponse, TBO_BLOCKED_STATUSES } from './utils/tbo-hotel-detail-response.util';
+
+/**
+ * update-hotel-details options: refresh = re-fetch COMPLETE hotels too (all countries when no countryCode),
+ * limit = max hotels this run, city = only hotels whose city contains this text (e.g. "delhi")
+ */
+export interface HotelInfoDumpOptions {
+    refresh?: boolean;
+    limit?: number;
+    city?: string;
+}
 
 /**
  * Hotel dump service - handles hotel data dump operations
@@ -32,6 +44,11 @@ import { pick } from 'stream-json/filters/Pick';
 @Injectable()
 export class HotelDumpService {
     private readonly logger = new Logger(HotelDumpService.name);
+    /* TBO Hoteldetails: parallel calls per group and pause between groups (50 = whole chunk at once, same as before) */
+    private static readonly TBO_DETAIL_CONCURRENCY = 50;
+    private static readonly TBO_DETAIL_PAUSE_MS = 0;
+    /* Rows per INSERT for room content (one hotel can have ~1000 TBO rooms) */
+    private static readonly ROOM_INSERT_CHUNK = 500;
     private terminalsCache: Map<string, any> = new Map();
 
     constructor(
@@ -661,7 +678,7 @@ export class HotelDumpService {
      * @param cityCode - Optional city code to filter hotels
      * @returns Promise with dump results
      */
-    async dumpHotelBasicDetails(headers: Headers, cityCode?: string): Promise<any> {
+    async dumpHotelBasicDetails(headers: Headers, cityCode?: string, countryCode?: string): Promise<any> {
         this.logger.log(`Initiating hotel basic details dump check...`);
 
         try {
@@ -669,12 +686,14 @@ export class HotelDumpService {
             let citiesCount = 0;
             if (cityCode) {
                 citiesCount = 1;
+            } else if (countryCode) {
+                citiesCount = await this.cityRepository.count({ where: { countryCode: countryCode.toUpperCase() } });
             } else {
                 citiesCount = await this.cityRepository.count();
             }
 
             // Trigger background process
-            this.processHotelBasicDetailsInBackground(headers, cityCode).catch(err =>
+            this.processHotelBasicDetailsInBackground(headers, cityCode, countryCode).catch(err =>
                 this.logger.error(`Background hotel basic details dump failed: ${err.message}`, err.stack)
             );
 
@@ -690,7 +709,7 @@ export class HotelDumpService {
         }
     }
 
-    private async processHotelBasicDetailsInBackground(headers: Headers, cityCode?: string) {
+    private async processHotelBasicDetailsInBackground(headers: Headers, cityCode?: string, countryCode?: string) {
         const startTime = Date.now();
         this.logger.log(`Starting background hotel basic details dump from TBOHotelCodeList API (Streaming).`);
 
@@ -726,8 +745,11 @@ export class HotelDumpService {
                    citiesToProcess.push({ code: cityCode });
                 }
             } else {
-                this.logger.log('Fetching all destinations from database...');
-                const allCities = await this.cityRepository.find({ select: ['cityCodeTbo', 'hotelDumpUpdatedAt'] });
+                this.logger.log(countryCode ? `Fetching destinations for country ${countryCode.toUpperCase()} from database...` : 'Fetching all destinations from database...');
+                const allCities = await this.cityRepository.find({
+                    where: countryCode ? { countryCode: countryCode.toUpperCase() } : {},
+                    select: ['cityCodeTbo', 'hotelDumpUpdatedAt'],
+                });
                 citiesToProcess = allCities.map((c) => ({ code: c.cityCodeTbo, hotelDumpUpdatedAt: c.hotelDumpUpdatedAt }));
             }
 
@@ -829,8 +851,15 @@ export class HotelDumpService {
     private async saveHotelBasicBatch(hotels: any[], cityCode: string) {
         const hotelCodes = hotels.map(h => String(h.HotelCode));
 
-        const existingMaster = await this.hotelMasterRepository.find({ where: { hotelCode: In(hotelCodes) }, select: ['hotelCode'] });
+        // Check each table separately: older imports left hotels in content/additional details without a hotel_master row
+        const [existingMaster, existingContent, existingDetails] = await Promise.all([
+            this.hotelMasterRepository.find({ where: { hotelCode: In(hotelCodes) }, select: ['hotelCode'] }),
+            this.hotelContentRepository.find({ where: { hotelCode: In(hotelCodes) }, select: ['hotelCode'] }),
+            this.hotelDetailsRepository.find({ where: { hotelCode: In(hotelCodes) }, select: ['hotelCode'] }),
+        ]);
         const existingMasterSet = new Set(existingMaster.map(e => e.hotelCode));
+        const existingContentSet = new Set(existingContent.map(e => e.hotelCode));
+        const existingDetailsSet = new Set(existingDetails.map(e => e.hotelCode));
 
         const hotelEntities: HotelMasterEntity[] = [];
         const hotelContentEntities: TboHotelContentEntity[] = [];
@@ -840,7 +869,11 @@ export class HotelDumpService {
             try {
                 const hotelCode = String(hotel.HotelCode);
 
-                if (!existingMasterSet.has(hotelCode)) {
+                const needMaster = !existingMasterSet.has(hotelCode);
+                const needContent = !existingContentSet.has(hotelCode);
+                const needDetails = !existingDetailsSet.has(hotelCode);
+
+                if (needMaster || needContent || needDetails) {
                     const hotelName = hotel.HotelName || '';
                     const lat = hotel.Latitude || null;
                     const lng = hotel.Longitude || null;
@@ -864,7 +897,7 @@ export class HotelDumpService {
                     master.isActive = true;
                     master.isDeleted = false;
                     master.createdAt = new Date();
-                    hotelEntities.push(master);
+                    if (needMaster) hotelEntities.push(master);
 
                     const content = new TboHotelContentEntity();
                     content.hotelCode = hotelCode;
@@ -876,7 +909,7 @@ export class HotelDumpService {
                     content.latitude = lat;
                     content.longitude = lng;
                     content.rating = (rating ? String(rating) : null) as any;
-                    hotelContentEntities.push(content);
+                    if (needContent) hotelContentEntities.push(content);
 
                     const detail = new TboHotelAdditionalDetailsEntity();
                     detail.hotelCode = hotelCode;
@@ -891,22 +924,24 @@ export class HotelDumpService {
                     detail.city = city;
                     detail.cityCode = cityCode;
                     detail.status = 'PENDING';
-                    hotelAdditionalDetailsEntities.push(detail);
+                    if (needDetails) hotelAdditionalDetailsEntities.push(detail);
 
                     existingMasterSet.add(hotelCode);
+                    existingContentSet.add(hotelCode);
+                    existingDetailsSet.add(hotelCode);
                 }
             } catch (innerErr) {
                 this.logger.error(`Error processing hotel basic batch for code ${hotel?.HotelCode}: ${innerErr.message}`);
             }
         }
 
-        if (hotelEntities.length > 0) {
+        if (hotelEntities.length > 0 || hotelContentEntities.length > 0 || hotelAdditionalDetailsEntities.length > 0) {
             try {
                 const entityManager: EntityManager = this.hotelMasterRepository.manager;
                 await entityManager.transaction(async (transactionalEntityManager) => {
-                    await transactionalEntityManager.save(HotelMasterEntity, hotelEntities);
-                    await transactionalEntityManager.save(TboHotelContentEntity, hotelContentEntities);
-                    await transactionalEntityManager.save(TboHotelAdditionalDetailsEntity, hotelAdditionalDetailsEntities);
+                    if (hotelEntities.length > 0) await transactionalEntityManager.save(HotelMasterEntity, hotelEntities);
+                    if (hotelContentEntities.length > 0) await transactionalEntityManager.save(TboHotelContentEntity, hotelContentEntities);
+                    if (hotelAdditionalDetailsEntities.length > 0) await transactionalEntityManager.save(TboHotelAdditionalDetailsEntity, hotelAdditionalDetailsEntities);
                 });
             } catch (err) {
                  this.logger.error(`Error in bulk save transaction for basic details: ${err.message}`);
@@ -915,14 +950,19 @@ export class HotelDumpService {
     }
 
 
-    async dumpHotelInfo(headers: Headers): Promise<any> {
+    async dumpHotelInfo(headers: Headers, countryCode?: string, options: HotelInfoDumpOptions = {}): Promise<any> {
         this.logger.log(`Initiating hotel details dump check...`);
 
+        if (options.refresh && !countryCode && !options.city) {
+            this.logger.warn('[HotelDetailDump] refresh=true without countryCode/city: re-fetching hotels of ALL countries');
+        }
+
         try {
-            // Check pending count
-            const totalPending = await this.hotelDetailsRepository.count({
-                where: { status: 'PENDING' },
+            // Check pending count (refresh: every hotel of the country)
+            const matching = await this.hotelDetailsRepository.count({
+                where: this.hotelsToProcessWhere(countryCode, options.refresh, options.city),
             });
+            const totalPending = options.limit ? Math.min(matching, options.limit) : matching;
 
             if (totalPending === 0) {
                 return {
@@ -934,13 +974,13 @@ export class HotelDumpService {
             }
 
             // Trigger background process
-            this.processHotelInfoInBackground(headers).catch(err =>
+            this.processHotelInfoInBackground(headers, countryCode, options).catch(err =>
                 this.logger.error(`Background hotel info dump failed: ${err.message}`, err.stack)
             );
 
             return {
                 status: 202,
-                message: `Hotel details dump initiated. ${totalPending} hotels remaining to process. Check server logs for progress.`,
+                message: `Hotel details dump initiated. ${totalPending} hotels ${options.refresh ? 'to refresh' : 'remaining to process'}. Check server logs for progress.`,
                 totalPending: totalPending,
                 timestamp: new Date().toISOString(),
             };
@@ -951,12 +991,13 @@ export class HotelDumpService {
     }
 
 
-    private async processHotelInfoInBackground(headers: Headers) {
+    private async processHotelInfoInBackground(headers: Headers, countryCode?: string, options: HotelInfoDumpOptions = {}) {
         const startTime = Date.now();
         this.logger.log(`Starting background hotel details dump from TBOHotelDetails API.`);
 
         let processed = 0;
         let failed = 0;
+        let notFound = 0;
 
         try {
 
@@ -975,13 +1016,18 @@ export class HotelDumpService {
 
             const endpoint = `${providerCredentials?.dump_url}/Hoteldetails`;
 
-            //  Fetch ALL PENDING hotels (only codes)
+            //  Fetch PENDING hotels (refresh: all hotels of the country, least recently updated first) - only codes
             const pendingHotels = await this.hotelDetailsRepository.find({
-                where: { status: 'PENDING' },
+                where: this.hotelsToProcessWhere(countryCode, options.refresh, options.city),
                 select: ['hotelCode', 'supplierCode'],
+                order: { updatedAt: { direction: 'ASC', nulls: 'FIRST' } },
+                ...(options.limit ? { take: options.limit } : {}),
             });
 
             this.logger.log(`Found ${pendingHotels.length} pending hotels to process`);
+
+            let blockedStatus: number | undefined;
+            let blockedMessage = '';
 
             // Process in chunks of 50
             const chunkSize = 50; // Using 50 to avoid overloading TBO with concurrent requests
@@ -993,6 +1039,16 @@ export class HotelDumpService {
                 // Try processing large batch
                 const result = await this.fetchAndProcessHotels(chunk, endpoint, auth);
 
+                if (result.blockedStatus) {
+                    blockedStatus = result.blockedStatus;
+                    blockedMessage = result.blockedMessage || `HTTP ${result.blockedStatus}`;
+                    this.logger.error(
+                        `[HotelDetailDump] TBO refused the request (${blockedMessage}). Bad credentials, or our IP is blocked / rate-limited by TBO. ` +
+                            `Stopping the run; ${pendingHotels.length - i} hotels not processed. Contact TBO, then call update-hotel-details again.`,
+                    );
+                    break;
+                }
+
                 if (!result.success) {
                     this.logger.warn(`Batch starting at ${i} failed. Retrying in smaller chunks of ${retryChunkSize}...`);
 
@@ -1001,24 +1057,43 @@ export class HotelDumpService {
                         const subChunk = chunk.slice(j, j + retryChunkSize);
                         const subResult = await this.fetchAndProcessHotels(subChunk, endpoint, auth);
 
+                        if (subResult.blockedStatus) {
+                            blockedStatus = subResult.blockedStatus;
+                            blockedMessage = subResult.blockedMessage || `HTTP ${subResult.blockedStatus}`;
+                            break;
+                        }
+
                         if (subResult.success) {
                             processed += subResult.processed;
                             failed += subResult.failed;
+                            notFound += subResult.notFound;
                         } else {
                             this.logger.error(`Sub-chunk starting at ${i + j} failed. Skipping.`);
                             failed += subChunk.length;
                         }
                     }
+                    if (blockedStatus) {
+                        this.logger.error(
+                            `[HotelDetailDump] TBO refused the request (${blockedMessage}). Bad credentials, or our IP is blocked / rate-limited by TBO. ` +
+                                `Stopping the run; remaining hotels not processed. Contact TBO, then call update-hotel-details again.`,
+                        );
+                        break;
+                    }
                 } else {
                     processed += result.processed;
                     failed += result.failed;
+                    notFound += result.notFound;
                 }
 
-                this.logger.log(`[HotelDetailDump] Processed ${processed}/${pendingHotels.length} hotels. (Chunk ${i + 1}-${Math.min(i + chunkSize, pendingHotels.length)})`);
+                this.logger.log(
+                    `[HotelDetailDump] Saved ${processed}, not found at TBO ${notFound}, failed ${failed} of ${pendingHotels.length} hotels. (Chunk ${i + 1}-${Math.min(i + chunkSize, pendingHotels.length)})`,
+                );
             }
 
             const duration = Date.now() - startTime;
-            this.logger.log(`Background Hotel details dump completed in ${duration}ms. Processed: ${processed}, Failed: ${failed}`);
+            this.logger.log(
+                `Background Hotel details dump ${blockedStatus ? `STOPPED (TBO: ${blockedMessage})` : 'completed'} in ${duration}ms. Processed: ${processed}, Not found at TBO: ${notFound}, Failed: ${failed}`,
+            );
 
         } catch (error: any) {
             const duration = Date.now() - startTime;
@@ -1027,27 +1102,76 @@ export class HotelDumpService {
     }
 
 
-    private async fetchAndProcessHotels(hotels: any[], endpoint: string, auth: any): Promise<{ success: boolean; processed: number; failed: number }> {
+    private async fetchAndProcessHotels(
+        hotels: any[],
+        endpoint: string,
+        auth: any,
+    ): Promise<{ success: boolean; processed: number; failed: number; notFound: number; blockedStatus?: number; blockedMessage?: string }> {
         let localProcessed = 0;
         let localFailed = 0;
         try {
             const requestedCodes = hotels.map((h) => String(h.hotelCode));
-            const batchResponses = await Promise.all(
-                requestedCodes.map(code => 
-                    Http.httpRequestTBOHotel('POST', endpoint, { Hotelcodes: code, Language: 'en' }, auth)
-                    .catch(e => null)
-                )
-            );
 
-            const allDetails = batchResponses
-                .filter(res => res && res.HotelDetails && Array.isArray(res.HotelDetails) && res.HotelDetails.length > 0)
-                .map(res => res.HotelDetails[0]);
-
-            if (allDetails.length === 0) {
-                return { success: false, processed: 0, failed: requestedCodes.length };
+            // Throttled: a burst of 50 parallel calls got our IP blocked by TBO (403 Access Denied)
+            const batchResponses: any[] = [];
+            let blockedStatus: number | undefined;
+            for (let k = 0; k < requestedCodes.length; k += HotelDumpService.TBO_DETAIL_CONCURRENCY) {
+                const group = requestedCodes.slice(k, k + HotelDumpService.TBO_DETAIL_CONCURRENCY);
+                const groupResponses = await Promise.all(
+                    group.map((code) =>
+                        // IsRoomDetailRequired: TBO adds RoomDetails[] (room name, size, description, images)
+                        Http.httpRequestTBOHotel('POST', endpoint, { Hotelcodes: code, Language: 'en', IsRoomDetailRequired: true }, auth).catch((e) => {
+                            const status = e?.response?.status;
+                            if (TBO_BLOCKED_STATUSES.includes(status)) {
+                                blockedStatus = status;
+                            }
+                            return null;
+                        }),
+                    ),
+                );
+                batchResponses.push(...groupResponses);
+                if (blockedStatus) {
+                    return { success: false, processed: 0, failed: requestedCodes.length, notFound: 0, blockedStatus, blockedMessage: `HTTP ${blockedStatus}` };
+                }
+                await new Promise((resolve) => setTimeout(resolve, HotelDumpService.TBO_DETAIL_PAUSE_MS));
             }
 
-            localFailed += requestedCodes.length - allDetails.length;
+            // Sort each answer: hotel found / TBO has no content for it / TBO refuses us (error inside a 200 body) / call failed
+            const allDetails: any[] = [];
+            const notFoundCodes: string[] = [];
+            const noResponseCodes: string[] = [];
+            let notFoundMessage = '';
+            for (let k = 0; k < requestedCodes.length; k++) {
+                const outcome = classifyTboHotelDetailResponse(batchResponses[k]);
+                if (outcome.kind === 'blocked') {
+                    return { success: false, processed: 0, failed: requestedCodes.length, notFound: 0, blockedStatus: outcome.status, blockedMessage: outcome.message };
+                }
+                if (outcome.kind === 'found') allDetails.push(outcome.details);
+                if (outcome.kind === 'notFound') {
+                    notFoundCodes.push(requestedCodes[k]);
+                    notFoundMessage = notFoundMessage || outcome.message;
+                }
+                if (outcome.kind === 'noResponse') noResponseCodes.push(requestedCodes[k]);
+            }
+
+            if (notFoundCodes.length > 0) {
+                // Keep the status, but move these hotels to the back of the queue so limit/refresh runs reach other hotels
+                await this.hotelDetailsRepository.update({ hotelCode: In(notFoundCodes) }, { updatedAt: new Date() });
+                this.logger.warn(
+                    `[HotelDetailDump] ${notFoundCodes.length} hotels not found at TBO (TBO: "${notFoundMessage}"), e.g. ${notFoundCodes.slice(0, 5).join(', ')}`,
+                );
+            }
+            if (noResponseCodes.length > 0) {
+                this.logger.warn(`[HotelDetailDump] ${noResponseCodes.length} hotels got no answer from TBO (will be tried again next run), e.g. ${noResponseCodes.slice(0, 5).join(', ')}`);
+            }
+
+            if (allDetails.length === 0) {
+                // Nothing to save. Only a batch where every call failed is worth retrying
+                const allCallsFailed = noResponseCodes.length === requestedCodes.length;
+                return { success: !allCallsFailed, processed: 0, failed: noResponseCodes.length, notFound: notFoundCodes.length };
+            }
+
+            localFailed += noResponseCodes.length;
 
             const codes = allDetails.map(d => String(d.HotelCode));
             const existingMasters = await this.hotelMasterRepository.find({ where: { hotelCode: In(codes) } });
@@ -1062,6 +1186,7 @@ export class HotelDumpService {
             const hotelContentEntities: TboHotelContentEntity[] = [];
             const hotelAdditionalDetailsEntities: TboHotelAdditionalDetailsEntity[] = [];
             const hotelImagesEntities: TboHotelImagesEntity[] = [];
+            const roomContentEntities: Partial<TboHotelRoomContentEntity>[] = [];
 
             for (const details of allDetails) {
                 try {
@@ -1085,6 +1210,7 @@ export class HotelDumpService {
                     master.hotelSource = HotelSourceEnum.TBO;
                     master.isActive = true;
                     master.isDeleted = false;
+                    if (!master.createdAt) master.createdAt = new Date();
                     master.updatedAt = new Date();
                     hotelEntities.push(master);
 
@@ -1122,6 +1248,9 @@ export class HotelDumpService {
                     }
                     additional.websiteUrl = details.HotelWebsiteUrl || '';
                     additional.interestPoints = details.Attractions ? Object.values(details.Attractions) : [];
+                    additional.checkInTime = details.CheckInTime ? String(details.CheckInTime).slice(0, 20) : null;
+                    additional.checkOutTime = details.CheckOutTime ? String(details.CheckOutTime).slice(0, 20) : null;
+                    additional.hotelFees = details.HotelFees || null;
                     additional.status = 'COMPLETE';
                     additional.updatedAt = new Date();
                     additional.hotelNameNormalized = details.HotelName?.toLowerCase() || null;
@@ -1144,6 +1273,24 @@ export class HotelDumpService {
                         }
                     }
 
+                    // 5. TboHotelRoomContentEntity - one row per TBO room; junk/duplicate rooms and rooms with only a name are skipped
+                    for (const room of parseTboRoomDetails(details.RoomDetails).filter(hasRoomContent)) {
+                        roomContentEntities.push({
+                            hotelCode,
+                            supplierCode: 'TBO',
+                            roomCode: room.roomCode.slice(0, 50),
+                            roomName: room.roomName.slice(0, 255),
+                            description: room.description,
+                            roomSizeSqft: room.roomSizeSqft,
+                            roomSizeSqm: room.roomSizeSqm,
+                            bedType: room.bedType?.slice(0, 255) ?? null,
+                            roomView: room.roomView?.slice(0, 255) ?? null,
+                            maxAdults: room.maxAdults,
+                            maxPax: room.maxPax,
+                            roomImages: room.roomImages,
+                        });
+                    }
+
                     localProcessed++;
                 } catch (innerErr) {
                     this.logger.error(`Error processing details for hotel ${details.HotelCode}: ${innerErr.message}`);
@@ -1155,6 +1302,14 @@ export class HotelDumpService {
             await entityManager.transaction(async (transactionalEntityManager) => {
                 if (codes.length > 0) {
                     await transactionalEntityManager.delete(TboHotelImagesEntity, { hotelCode: In(codes) });
+                    // Rooms are re-written from this response
+                    await transactionalEntityManager.delete(TboHotelRoomContentEntity, { hotelCode: In(codes), supplierCode: 'TBO' });
+                }
+                for (let r = 0; r < roomContentEntities.length; r += HotelDumpService.ROOM_INSERT_CHUNK) {
+                    await transactionalEntityManager.insert(
+                        TboHotelRoomContentEntity,
+                        roomContentEntities.slice(r, r + HotelDumpService.ROOM_INSERT_CHUNK) as any[],
+                    );
                 }
 
                 if (hotelEntities.length > 0) {
@@ -1171,11 +1326,28 @@ export class HotelDumpService {
                 }
             });
 
-            return { success: true, processed: localProcessed, failed: localFailed };
+            return { success: true, processed: localProcessed, failed: localFailed, notFound: notFoundCodes.length };
         } catch (e) {
             this.logger.warn(`API call failed for batch: ${e.message}`);
-            return { success: false, processed: 0, failed: 0 };
+            return { success: false, processed: 0, failed: 0, notFound: 0 };
         }
+    }
+
+    /**
+     * PENDING hotels, optionally limited to one country (country codes are stored in mixed case).
+     * refresh: every hotel (of that country, if given), PENDING or COMPLETE. city: only hotels whose city contains this text.
+     */
+    private hotelsToProcessWhere(countryCode?: string, refresh = false, city?: string): FindOptionsWhere<TboHotelAdditionalDetailsEntity> {
+        const where: FindOptionsWhere<TboHotelAdditionalDetailsEntity> = refresh ? {} : { status: 'PENDING' };
+        if (countryCode) {
+            where.countryCode = In([countryCode.toUpperCase(), countryCode.toLowerCase()]);
+        }
+        // City names are stored in many spellings ("New Delhi", "NEW DELHI", "Delhi"), so match case-insensitively on a part
+        const cityText = city?.trim().replace(/[%_\\]/g, '');
+        if (cityText) {
+            where.city = ILike(`%${cityText}%`);
+        }
+        return where;
     }
 
     private parseHotelRating(rating: string): number {
