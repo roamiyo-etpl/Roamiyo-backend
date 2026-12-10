@@ -530,10 +530,12 @@ export class TboRevalidateService {
             cabinBaggages.push(cabinB);
             checkInBaggages.push(checkInB);
           });
-          flightRoute.requiredFieldsToBook = flightJourney?.RequiredFieldValidators
-            ?.IsSeatRequired
-            ? ["Seat"]
-            : [];
+          /* every TBO RequiredFieldValidators flag that is true -> "IsMealRequired" => "Meal", "IsSeatRequired" => "Seat", etc. */
+          flightRoute.requiredFieldsToBook = Object.entries(
+            flightJourney?.RequiredFieldValidators ?? {},
+          )
+            .filter(([, isRequired]) => isRequired === true)
+            .map(([key]) => key.replace(/^Is/, "").replace(/Required$/, ""));
           flightRoute.isSeatRequired =
             flightJourney?.RequiredFieldValidators?.IsSeatRequired === true;
           flightRoute.requiredFieldValidators =
