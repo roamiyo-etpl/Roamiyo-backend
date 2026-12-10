@@ -9,6 +9,34 @@ import {
   logTboApiCallStart,
   tryExtractTraceIdFromPayload,
 } from 'src/shared/utilities/flight/tbo-api-instrumentation.utility';
+import { SupplierLogUtility } from 'src/shared/utilities/flight/supplier-log.utility';
+import { GenericRepo } from 'src/shared/utilities/flight/generic-repo.utility';
+
+/** One TBO SSR call of grouped-seat-map, kept for its supplier log */
+type SsrCallLog = {
+  resultIndex: string;
+  label: string;
+  supplierRequest: Record<string, unknown>;
+  supplierResponse: unknown;
+  startTime: number;
+  endTime: number;
+};
+
+/**
+ * Log label per ResultIndex (file name part):
+ * - 2 ResultIndexes = domestic round trip -> outbound-domestic, inbound-domestic
+ * - 1 ResultIndex + tripType roundtrip   -> roundtrip-international
+ * - 1 ResultIndex otherwise              -> oneway
+ */
+function getSsrLogLabel(index: number, total: number, tripType: unknown): string {
+  if (total > 1) {
+    if (index === 0) return 'outbound-domestic';
+    if (index === 1) return 'inbound-domestic';
+    return `leg${index + 1}-domestic`;
+  }
+  const trip = String(tripType ?? '').toLowerCase().replace(/[\s_-]/g, '');
+  return trip === 'roundtrip' ? 'roundtrip-international' : 'oneway';
+}
 
 function mapSpecialServices(result: any): any[] {
   const services: any[] = [];
@@ -89,9 +117,20 @@ function groupByFlight(
 
 @Injectable()
 export class SsrService {
-  constructor(private readonly ssrCacheService: SsrCacheService) {}
+  constructor(
+    private readonly ssrCacheService: SsrCacheService,
+    private readonly supplierLogUtility: SupplierLogUtility,
+    private readonly genericRepo: GenericRepo,
+  ) {}
 
   async flightGroupedSeatMap(data: any, headers: any) {
+    const apiStartTime = Date.now();
+    const endpoint = 'http://api.tektravels.com/BookingEngineService_Air/AirService.svc/rest/SSR';
+    /* Logs are linked to the search; TraceId when the client did not send searchReqId */
+    const logSearchReqId = String(data?.searchReqId || data?.TraceId || '').trim();
+    const callLogs: SsrCallLog[] = [];
+    let apiResponse: unknown = null;
+
     try {
       console.log('payload::::::::::', JSON.stringify(data, null, 2));
 
@@ -104,7 +143,7 @@ export class SsrService {
       // =========================================
 
       const resultIndexes = data.ResultIndex.includes('|||')
-        ? data.ResultIndex.split('|||').map((r: string) => r.trim())
+        ? data.ResultIndex.split('|||').map((r: string) => r.trim()).filter(Boolean)
         : [data.ResultIndex];
 
       console.log('SSR ResultIndexes::::::::::', resultIndexes);
@@ -113,31 +152,53 @@ export class SsrService {
       // ✅ CALL TBO SSR API
       // =========================================
 
-      const ssrResponses = await Promise.all(
-        resultIndexes.map(async (resultIndex: string) => {
+      /* Every call is allowed to finish (so each one is logged), then the first error is thrown */
+      const settled = await Promise.all(
+        resultIndexes.map(async (resultIndex: string, index: number) => {
+          /* Only TBO's fields go to TBO (searchReqId, tripType, segments stay with us) */
           const payload = {
-            ...data,
+            EndUserIp: data.EndUserIp,
+            TokenId: data.TokenId,
+            TraceId: data.TraceId,
             ResultIndex: resultIndex,
           };
+          const callLog: SsrCallLog = {
+            resultIndex,
+            label: getSsrLogLabel(index, resultIndexes.length, data?.tripType),
+            supplierRequest: payload,
+            supplierResponse: null,
+            startTime: Date.now(),
+            endTime: 0,
+          };
+          callLogs.push(callLog);
 
           console.log('SSR Payload::::::::::', JSON.stringify(payload, null, 2));
 
-          const response = await axios.post(
-            'http://api.tektravels.com/BookingEngineService_Air/AirService.svc/rest/SSR',
-            payload,
-            {
+          try {
+            const response = await axios.post(endpoint, payload, {
               timeout: 60000,
               httpsAgent: agent,
               headers: {
                 'Ip-Address': headers['ip-address'] || data.EndUserIp,
                 'Content-Type': 'application/json',
               },
-            },
-          );
-
-          return response.data;
+            });
+            callLog.supplierResponse = response.data;
+            return { data: response.data };
+          } catch (error: any) {
+            callLog.supplierResponse = error?.response?.data ?? { error: error?.message };
+            return { error };
+          } finally {
+            callLog.endTime = Date.now();
+          }
         }),
       );
+
+      const failedCall = settled.find((call) => call.error);
+      if (failedCall) {
+        throw failedCall.error;
+      }
+      const ssrResponses = settled.map((call) => call.data);
 
       // =========================================
       // ✅ VALIDATE RESPONSES
@@ -261,7 +322,7 @@ export class SsrService {
       // ✅ FINAL RESPONSE
       // =========================================
 
-      return {
+      const finalResponse = {
         traceId: results[0]?.TraceId,
         resultIndexes,
         ssr: groupedArray,
@@ -271,11 +332,69 @@ export class SsrService {
         specialServiceCount: specialServices.length,
         tboResponse: results,
       };
+      /* Raw TBO data is already in supplierResponse of each log, so not repeated here */
+      const { tboResponse: _tboResponse, ...responseForLog } = finalResponse;
+      apiResponse = responseForLog;
+      return finalResponse;
     } catch (error: any) {
       console.error('Seat Mapping Error:', error?.response?.data || error.message);
+      apiResponse = { error: true, message: error?.message };
 
       throw new HttpException(error.message, error.code || 500);
+    } finally {
+      this.saveGroupedSsrLogs({
+        searchReqId: logSearchReqId,
+        apiRequest: data,
+        apiResponse,
+        apiStartTime,
+        endpoint,
+        callLogs,
+      });
     }
+  }
+
+  /**
+   * One supplier_log_flight row per ResultIndex (title SSR-TBO, same searchReqId),
+   * file name: <searchReqId>-<label>-<timestamp>-SSR-TBO. Not awaited, so the response is not delayed.
+   */
+  private saveGroupedSsrLogs(params: {
+    searchReqId: string;
+    apiRequest: unknown;
+    apiResponse: unknown;
+    apiStartTime: number;
+    endpoint: string;
+    callLogs: SsrCallLog[];
+  }): void {
+    const { searchReqId, apiRequest, apiResponse, apiStartTime, endpoint, callLogs } = params;
+    if (!searchReqId) {
+      return;
+    }
+    const apiResponseTime = `${(Date.now() - apiStartTime) / 1000} seconds`;
+
+    callLogs.forEach((callLog) => {
+      const logData = {
+        journey: callLog.label,
+        resultIndex: callLog.resultIndex,
+        ApiRequest: apiRequest,
+        ApiResponse: apiResponse,
+        ApiResponseTime: apiResponseTime,
+        supplierEndpoint: endpoint,
+        supplierRequest: callLog.supplierRequest,
+        supplierResponse: callLog.supplierResponse,
+        supplierResponseTime: `${((callLog.endTime || Date.now()) - callLog.startTime) / 1000} seconds`,
+      };
+      this.supplierLogUtility
+        .generateLogFile({
+          fileName: `${searchReqId}-${callLog.label}-${Date.now()}-SSR-TBO`,
+          logData,
+          folderName: 'ssr',
+          logId: null,
+          title: 'SSR-TBO',
+          searchReqId,
+          bookingReferenceId: null,
+        })
+        .catch((error) => this.genericRepo.storeLogs(searchReqId, 1, error, 0));
+    });
   }
 
   async flightSeatMapping(data: any, headers: any) {
