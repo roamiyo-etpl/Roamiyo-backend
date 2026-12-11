@@ -11,12 +11,21 @@ import {
 } from 'src/shared/utilities/flight/tbo-api-instrumentation.utility';
 import { SupplierLogUtility } from 'src/shared/utilities/flight/supplier-log.utility';
 import { GenericRepo } from 'src/shared/utilities/flight/generic-repo.utility';
-import { chooseSegments, extractTboLegs, groupByFlight } from './ssr-grouping.util';
+import {
+  chooseSegments,
+  directionOfResultIndex,
+  extractTboLegs,
+  groupByFlight,
+  SsrDirection,
+  SsrSegments,
+} from './ssr-grouping.util';
 
 /** One TBO SSR call of grouped-seat-map, kept for its supplier log */
 type SsrCallLog = {
   resultIndex: string;
   label: string;
+  /** outbound / inbound for a domestic round trip; undefined when one ResultIndex covers the trip */
+  direction: SsrDirection | undefined;
   supplierRequest: Record<string, unknown>;
   supplierResponse: unknown;
   startTime: number;
@@ -80,6 +89,8 @@ export class SsrService {
     const logSearchReqId = String(data?.searchReqId || data?.TraceId || '').trim();
     const callLogs: SsrCallLog[] = [];
     let apiResponse: unknown = null;
+    /* Segments the response was grouped by, for the per-leg logs */
+    let usedSegments: SsrSegments | null = null;
 
     try {
       console.log('payload::::::::::', JSON.stringify(data, null, 2));
@@ -102,7 +113,11 @@ export class SsrService {
       // ✅ CALL TBO SSR API
       // =========================================
 
-      /* Every call is allowed to finish (so each one is logged), then the first error is thrown */
+      /*
+       * Every call is allowed to finish (so each one is logged). A failed call (TBO error, e.g.
+       * "No SSR details found." for the return flight) only drops its own leg; the request fails
+       * only when every call failed.
+       */
       const settled = await Promise.all(
         resultIndexes.map(async (resultIndex: string, index: number) => {
           /* Only TBO's fields go to TBO (searchReqId, tripType, segments stay with us) */
@@ -115,6 +130,7 @@ export class SsrService {
           const callLog: SsrCallLog = {
             resultIndex,
             label: getSsrLogLabel(index, resultIndexes.length, data?.tripType),
+            direction: directionOfResultIndex(index, resultIndexes.length),
             supplierRequest: payload,
             supplierResponse: null,
             startTime: Date.now(),
@@ -144,30 +160,45 @@ export class SsrService {
         }),
       );
 
-      const failedCall = settled.find((call) => call.error);
-      if (failedCall) {
-        throw failedCall.error;
-      }
-      const ssrResponses = settled.map((call) => call.data);
+      const isOk = (call: { data?: any; error?: any }) => !call.error && call.data?.Response?.ResponseStatus === 1;
+      const okIdx = settled.map((call, i) => (isOk(call) ? i : -1)).filter((i) => i >= 0);
 
-      // =========================================
-      // ✅ VALIDATE RESPONSES
-      // =========================================
-
-      ssrResponses.forEach((tboData: any) => {
-        if (tboData?.Response?.ResponseStatus !== 1) {
-          throw new HttpException(
-            tboData?.Response?.Error?.ErrorMessage || 'TBO SSR Failed',
-            500,
-          );
+      /* All calls failed: same error as before (network error first, then TBO's message) */
+      if (okIdx.length === 0) {
+        const failedCall = settled.find((call) => call.error);
+        if (failedCall) {
+          throw failedCall.error;
         }
+        const tboData: any = settled[0]?.data;
+        throw new HttpException(
+          tboData?.Response?.Error?.ErrorMessage || 'TBO SSR Failed',
+          500,
+        );
+      }
+
+      /* Directions whose TBO call failed: shown without SSR, the other leg still comes back */
+      const failedDirections = new Set<SsrDirection>();
+      settled.forEach((call, i) => {
+        if (isOk(call)) return;
+        const dir = directionOfResultIndex(i, resultIndexes.length);
+        if (dir) failedDirections.add(dir);
+        console.warn(
+          '[ssr] TBO SSR failed for one leg, returning the others:',
+          JSON.stringify({
+            traceId: data?.TraceId,
+            direction: dir,
+            resultIndex: String(resultIndexes[i]).slice(0, 20),
+            error: call.data?.Response?.Error || call.error?.message,
+          }),
+        );
       });
 
       // =========================================
-      // ✅ MERGE ALL RESPONSES
+      // ✅ MERGE SUCCESSFUL RESPONSES
       // =========================================
 
-      const results = ssrResponses.map((r: any) => r.Response);
+      const results = okIdx.map((i) => settled[i].data.Response);
+      const resultDirections = okIdx.map((i) => directionOfResultIndex(i, resultIndexes.length));
 
       // =========================================
       // ✅ BAGGAGE
@@ -245,8 +276,15 @@ export class SsrService {
       // =========================================
 
       /* Request segments are used when they match TBO; stale ones are replaced by TBO's own legs */
-      const tboLegs = extractTboLegs(results);
-      const segmentChoice = chooseSegments(data.segments, tboLegs);
+      const tboLegs = extractTboLegs(results, resultDirections);
+      const segmentChoice = chooseSegments(data.segments, tboLegs, failedDirections);
+      usedSegments = segmentChoice.segments;
+      if (segmentChoice.filledDirections.length) {
+        console.warn(
+          '[ssr] request segments missing for a direction, filled from TBO:',
+          JSON.stringify({ traceId: data?.TraceId, filled: segmentChoice.filledDirections }),
+        );
+      }
       if (segmentChoice.source === 'tbo') {
         console.warn(
           '[ssr] request segments do not match TBO response, using TBO legs:',
@@ -313,6 +351,7 @@ export class SsrService {
         searchReqId: logSearchReqId,
         apiRequest: data,
         apiResponse,
+        usedSegments,
         apiStartTime,
         endpoint,
         callLogs,
@@ -326,22 +365,29 @@ export class SsrService {
    */
   private saveGroupedSsrLogs(params: {
     searchReqId: string;
-    apiRequest: unknown;
+    apiRequest: any;
     apiResponse: unknown;
+    usedSegments: SsrSegments | null;
     apiStartTime: number;
     endpoint: string;
     callLogs: SsrCallLog[];
   }): void {
-    const { searchReqId, apiRequest, apiResponse, apiStartTime, endpoint, callLogs } = params;
+    const { searchReqId, apiRequest, apiResponse, usedSegments, apiStartTime, endpoint, callLogs } = params;
     if (!searchReqId) {
       return;
     }
     const apiResponseTime = `${(Date.now() - apiStartTime) / 1000} seconds`;
 
     callLogs.forEach((callLog) => {
+      /* ApiRequest is the whole request (both legs); legSegments is only this call's leg */
+      const dir = callLog.direction;
       const logData = {
         journey: callLog.label,
         resultIndex: callLog.resultIndex,
+        legSegments: {
+          request: dir ? (apiRequest?.segments?.[dir] ?? []) : (apiRequest?.segments ?? null),
+          response: usedSegments ? (dir ? usedSegments[dir] : usedSegments) : null,
+        },
         ApiRequest: apiRequest,
         ApiResponse: apiResponse,
         ApiResponseTime: apiResponseTime,
