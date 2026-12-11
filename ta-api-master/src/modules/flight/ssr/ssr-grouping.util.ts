@@ -15,6 +15,8 @@ export type SsrSegments = {
   inbound: SsrSegment[];
 };
 
+export type SsrDirection = 'outbound' | 'inbound';
+
 /** Legs TBO returned, per direction, and the keys of its whole-journey items */
 export type TboSsrLegs = SsrSegments & {
   /** flightNumber|origin|destination of items that span several legs (e.g. BLR-DEL over LKO) */
@@ -27,6 +29,8 @@ export type SegmentChoice = {
   source: 'client' | 'tbo';
   /** Request segments not found in the TBO response */
   mismatched: SsrSegment[];
+  /** Directions the request left empty and that were filled from TBO's legs */
+  filledDirections: SsrDirection[];
 };
 
 const norm = (v: unknown) => String(v ?? '').trim().toUpperCase();
@@ -38,12 +42,21 @@ const flightOriginKey = (s: { flightNumber?: unknown; origin?: unknown }) =>
   `${norm(s.flightNumber)}|${norm(s.origin)}`;
 
 /**
- * Direction of one TBO array: with several ResultIndexes (domestic round trip) the
- * response order decides it; with one ResultIndex the outer array index does
- * (Baggage[0] onward journey, Baggage[1] return journey).
+ * Direction of the TBO call at ResultIndex position `index`: with several ResultIndexes
+ * (domestic round trip) the 1st is outbound and the others inbound; with one ResultIndex
+ * there is no fixed direction (undefined) and each array's outer index decides it.
  */
-function directionOf(resultIdx: number, resultCount: number, outerIdx: number): 'outbound' | 'inbound' {
-  if (resultCount > 1) return resultIdx === 0 ? 'outbound' : 'inbound';
+export function directionOfResultIndex(index: number, resultIndexCount: number): SsrDirection | undefined {
+  if (resultIndexCount <= 1) return undefined;
+  return index === 0 ? 'outbound' : 'inbound';
+}
+
+/**
+ * Direction of one TBO array: the call's fixed direction when it has one (domestic round
+ * trip), else the outer array index (Baggage[0] onward journey, Baggage[1] return journey).
+ */
+function directionOf(fixed: SsrDirection | undefined, outerIdx: number): SsrDirection {
+  if (fixed) return fixed;
   return outerIdx === 0 ? 'outbound' : 'inbound';
 }
 
@@ -54,12 +67,14 @@ function directionOf(resultIdx: number, resultCount: number, outerIdx: number): 
  * of a known leg but another destination spans several legs (TBO prices baggage of
  * BLR-LKO-DEL as 6353 BLR-DEL) and becomes a journey key instead of a leg.
  */
-export function extractTboLegs(results: any[]): TboSsrLegs {
+export function extractTboLegs(
+  results: any[],
+  /** Fixed direction per result (same order); default: by position when there are several */
+  directions: (SsrDirection | undefined)[] = results.map((_, i) => directionOfResultIndex(i, results.length)),
+): TboSsrLegs {
   const legs: SsrSegments = { outbound: [], inbound: [] };
   const legKeys = { outbound: new Set<string>(), inbound: new Set<string>() };
   const journeyKeys = new Set<string>();
-  const total = results.length;
-
   const seatItems: { dir: 'outbound' | 'inbound'; item: any }[] = [];
   const legItems: { dir: 'outbound' | 'inbound'; item: any }[] = [];
   const otherItems: { dir: 'outbound' | 'inbound'; item: any }[] = [];
@@ -76,18 +91,18 @@ export function extractTboLegs(results: any[]): TboSsrLegs {
         const seat = (segSeat?.RowSeats || [])
           .flatMap((row: any) => row?.Seats || [])
           .find((s: any) => s?.FlightNumber && s?.Origin && s?.Destination);
-        if (seat) seatItems.push({ dir: directionOf(r, total, o), item: seat });
+        if (seat) seatItems.push({ dir: directionOf(directions[r], o), item: seat });
       });
     });
     (result?.MealDynamic || []).forEach((list: any, o: number) =>
-      listOf(list).forEach((item: any) => collect(directionOf(r, total, o), item)),
+      listOf(list).forEach((item: any) => collect(directionOf(directions[r], o), item)),
     );
     (result?.Baggage || []).forEach((list: any, o: number) =>
-      listOf(list).forEach((item: any) => collect(directionOf(r, total, o), item)),
+      listOf(list).forEach((item: any) => collect(directionOf(directions[r], o), item)),
     );
     (result?.SpecialServices || []).forEach((group: any, o: number) =>
       (group?.SegmentSpecialService || []).forEach((seg: any) =>
-        (seg?.SSRService || []).forEach((item: any) => collect(directionOf(r, total, o), item)),
+        (seg?.SSRService || []).forEach((item: any) => collect(directionOf(directions[r], o), item)),
       ),
     );
   });
@@ -118,8 +133,15 @@ export function extractTboLegs(results: any[]): TboSsrLegs {
 /**
  * Request segments are used as before when every one of them is in the TBO response;
  * when one is not (stale segments of another flight), the legs TBO returned are used.
+ * A direction the request left empty but TBO returned legs for is filled from TBO.
+ * Request segments of a direction whose TBO call failed are kept as they are (shown with
+ * empty lists) and are not checked, since TBO returned nothing to check them against.
  */
-export function chooseSegments(clientSegments: any, tboLegs: TboSsrLegs): SegmentChoice {
+export function chooseSegments(
+  clientSegments: any,
+  tboLegs: TboSsrLegs,
+  failedDirections: Set<SsrDirection> = new Set(),
+): SegmentChoice {
   const client: SsrSegments = {
     outbound: Array.isArray(clientSegments?.outbound) ? clientSegments.outbound : [],
     inbound: Array.isArray(clientSegments?.inbound) ? clientSegments.inbound : [],
@@ -127,23 +149,37 @@ export function chooseSegments(clientSegments: any, tboLegs: TboSsrLegs): Segmen
   const tboHasLegs = tboLegs.outbound.length + tboLegs.inbound.length > 0;
 
   /* Nothing usable from TBO: same behaviour as before */
-  if (!tboHasLegs) return { segments: client, source: 'client', mismatched: [] };
+  if (!tboHasLegs) return { segments: client, source: 'client', mismatched: [], filledDirections: [] };
 
   const known = new Set<string>([
     ...tboLegs.outbound.map(segmentKey),
     ...tboLegs.inbound.map(segmentKey),
     ...tboLegs.journeyKeys,
   ]);
-  const all = [...client.outbound, ...client.inbound];
-  const mismatched = all.filter((s) => !known.has(segmentKey(s)));
+  const checked = (['outbound', 'inbound'] as const)
+    .filter((dir) => !failedDirections.has(dir))
+    .flatMap((dir) => client[dir]);
+  const mismatched = checked.filter((s) => !known.has(segmentKey(s)));
 
-  if (all.length > 0 && mismatched.length === 0) {
-    return { segments: client, source: 'client', mismatched: [] };
+  if (checked.length > 0 && mismatched.length === 0) {
+    /* Fill a direction the request left empty with TBO's legs not already sent */
+    const sent = new Set([...client.outbound, ...client.inbound].map(segmentKey));
+    const fill = (dir: SsrDirection) =>
+      client[dir].length > 0 ? client[dir] : tboLegs[dir].filter((l) => !sent.has(segmentKey(l)));
+    const segments = { outbound: fill('outbound'), inbound: fill('inbound') };
+    const filledDirections = (['outbound', 'inbound'] as const).filter(
+      (dir) => segments[dir].length > client[dir].length,
+    );
+    return { segments, source: 'client', mismatched: [], filledDirections };
   }
   return {
-    segments: { outbound: tboLegs.outbound, inbound: tboLegs.inbound },
+    segments: {
+      outbound: failedDirections.has('outbound') ? client.outbound : tboLegs.outbound,
+      inbound: failedDirections.has('inbound') ? client.inbound : tboLegs.inbound,
+    },
     source: 'tbo',
     mismatched,
+    filledDirections: [],
   };
 }
 

@@ -1,4 +1,4 @@
-import { chooseSegments, extractTboLegs, groupByFlight } from './ssr-grouping.util';
+import { chooseSegments, directionOfResultIndex, extractTboLegs, groupByFlight, SsrDirection } from './ssr-grouping.util';
 
 /* Minimal TBO SSR `Response` builder: legs get seats + meals (WayType 1), journey gets baggage */
 const item = (fn: string, o: string, d: string, wayType = 1, extra: any = {}) => ({
@@ -24,9 +24,14 @@ const flat = (results: any[]) => ({
     ),
   ),
 });
-const run = (results: any[], requestSegments: any) => {
-  const legs = extractTboLegs(results);
-  const choice = chooseSegments(requestSegments, legs);
+const run = (
+  results: any[],
+  requestSegments: any,
+  directions?: (SsrDirection | undefined)[],
+  failed: Set<SsrDirection> = new Set(),
+) => {
+  const legs = extractTboLegs(results, directions);
+  const choice = chooseSegments(requestSegments, legs, failed);
   const f = flat(results);
   return { choice, grouped: groupByFlight(choice.segments, f.baggage, f.meals, f.seats, [], legs.journeyKeys) };
 };
@@ -115,5 +120,62 @@ describe('ssr-grouping', () => {
     const { choice, grouped } = run([{}], segs);
     expect(choice.source).toBe('client');
     expect(grouped.outbound[0]).toMatchObject({ flightNumber: '1', baggage: [], meals: [], seats: [], specialServices: [] });
+  });
+
+  describe('domestic round trip with one failed leg', () => {
+    const back = {
+      Baggage: [[item('2456', 'DXN', 'BLR', 2)]],
+      SeatDynamic: [seatGroup([['2456', 'DXN', 'BLR']])],
+    };
+    const outSeg = { flightNumber: '2455', origin: 'BLR', destination: 'DXN' };
+    const backSeg = { flightNumber: '2456', origin: 'DXN', destination: 'BLR' };
+
+    it('return failed: outbound still comes back, no inbound group data', () => {
+      const { choice, grouped } = run([direct], { outbound: [outSeg], inbound: [] }, ['outbound'], new Set(['inbound']));
+      expect(choice.source).toBe('client');
+      expect(grouped.outbound[0].baggage).toHaveLength(1);
+      expect(grouped.inbound).toEqual([]);
+    });
+
+    it('return failed but request sent it: return flight shown with empty lists', () => {
+      const { choice, grouped } = run([direct], { outbound: [outSeg], inbound: [backSeg] }, ['outbound'], new Set(['inbound']));
+      expect(choice.source).toBe('client');
+      expect(grouped.inbound).toEqual([{ ...backSeg, baggage: [], meals: [], seats: [], specialServices: [] }]);
+    });
+
+    it('outbound failed: the only response is still treated as inbound', () => {
+      const { grouped } = run([back], { outbound: [outSeg], inbound: [backSeg] }, ['inbound'], new Set(['outbound']));
+      expect(grouped.outbound).toEqual([{ ...outSeg, baggage: [], meals: [], seats: [], specialServices: [] }]);
+      expect(grouped.inbound[0].baggage).toHaveLength(1);
+    });
+
+    it('both succeeded, request left inbound empty: inbound filled from TBO', () => {
+      const { choice, grouped } = run([direct, back], { outbound: [outSeg], inbound: [] }, ['outbound', 'inbound']);
+      expect(choice.source).toBe('client');
+      expect(choice.filledDirections).toEqual(['inbound']);
+      expect(grouped.inbound.map((f) => f.flightNumber)).toEqual(['2456']);
+      expect(grouped.inbound[0].seats).toHaveLength(1);
+    });
+
+    it('complete request: nothing filled, same as before', () => {
+      const segs = { outbound: [outSeg], inbound: [backSeg] };
+      const { choice } = run([direct, back], segs, ['outbound', 'inbound']);
+      expect(choice.filledDirections).toEqual([]);
+      expect(choice.segments).toEqual(segs);
+    });
+  });
+
+  it('one-way flight sent under inbound is not duplicated into outbound', () => {
+    const segs = { outbound: [], inbound: [{ flightNumber: '2455', origin: 'BLR', destination: 'DXN' }] };
+    const { choice, grouped } = run([direct], segs);
+    expect(choice.source).toBe('client');
+    expect(grouped.outbound).toEqual([]);
+    expect(grouped.inbound).toHaveLength(1);
+  });
+
+  it('directionOfResultIndex: only fixed when there are several ResultIndexes', () => {
+    expect(directionOfResultIndex(0, 1)).toBeUndefined();
+    expect(directionOfResultIndex(0, 2)).toBe('outbound');
+    expect(directionOfResultIndex(1, 2)).toBe('inbound');
   });
 });
