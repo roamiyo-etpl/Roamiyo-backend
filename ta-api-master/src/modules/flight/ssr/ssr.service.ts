@@ -11,6 +11,7 @@ import {
 } from 'src/shared/utilities/flight/tbo-api-instrumentation.utility';
 import { SupplierLogUtility } from 'src/shared/utilities/flight/supplier-log.utility';
 import { GenericRepo } from 'src/shared/utilities/flight/generic-repo.utility';
+import { chooseSegments, extractTboLegs, groupByFlight } from './ssr-grouping.util';
 
 /** One TBO SSR call of grouped-seat-map, kept for its supplier log */
 type SsrCallLog = {
@@ -62,57 +63,6 @@ function mapSpecialServices(result: any): any[] {
   });
 
   return services;
-}
-
-function groupByFlight(
-  segments: any,
-  baggage: any[],
-  meals: any[],
-  seats: any[],
-  specialServices: any[] = [],
-) {
-  const fnKey = (n: unknown) => String(n ?? '').trim();
-
-  const build = (segmentList: any[]) => {
-    return segmentList.map((seg) => ({
-      flightNumber: seg.flightNumber,
-      origin: seg.origin,
-      destination: seg.destination,
-
-      baggage: baggage.filter(
-        (b) =>
-          fnKey(b.flightNumber) === fnKey(seg.flightNumber) &&
-          fnKey(b.origin) === fnKey(seg.origin) &&
-          fnKey(b.destination) === fnKey(seg.destination),
-      ),
-
-      meals: meals.filter(
-        (m) =>
-          fnKey(m.flightNumber) === fnKey(seg.flightNumber) &&
-          fnKey(m.origin) === fnKey(seg.origin) &&
-          fnKey(m.destination) === fnKey(seg.destination),
-      ),
-
-      seats: seats.filter(
-        (s) =>
-          fnKey(s.flightNumber) === fnKey(seg.flightNumber) &&
-          fnKey(s.origin) === fnKey(seg.origin) &&
-          fnKey(s.destination) === fnKey(seg.destination),
-      ),
-
-      specialServices: specialServices.filter(
-        (sp) =>
-          fnKey(sp.flightNumber) === fnKey(seg.flightNumber) &&
-          fnKey(sp.origin) === fnKey(seg.origin) &&
-          fnKey(sp.destination) === fnKey(seg.destination),
-      ),
-    }));
-  };
-
-  return {
-    outbound: build(segments.outbound || []),
-    inbound: build(segments.inbound || []),
-  };
 }
 
 @Injectable()
@@ -294,12 +244,29 @@ export class SsrService {
       // ✅ GROUP SSR BY FLIGHT
       // =========================================
 
+      /* Request segments are used when they match TBO; stale ones are replaced by TBO's own legs */
+      const tboLegs = extractTboLegs(results);
+      const segmentChoice = chooseSegments(data.segments, tboLegs);
+      if (segmentChoice.source === 'tbo') {
+        console.warn(
+          '[ssr] request segments do not match TBO response, using TBO legs:',
+          JSON.stringify({
+            traceId: data?.TraceId,
+            resultIndexes: resultIndexes.map((r: string) => r.slice(0, 20)),
+            requestSegments: data?.segments,
+            mismatched: segmentChoice.mismatched,
+            tboSegments: segmentChoice.segments,
+          }),
+        );
+      }
+
       const groupedSSR = groupByFlight(
-        data.segments,
+        segmentChoice.segments,
         baggage,
         meals,
         seats,
         specialServices,
+        tboLegs.journeyKeys,
       );
 
       const groupedArray: any[] = [];
