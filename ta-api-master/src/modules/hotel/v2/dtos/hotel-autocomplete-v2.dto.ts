@@ -18,10 +18,10 @@ export class HotelAutocompleteV2Dto {
     @Length(2, 2)
     countryCode?: string;
 
-    @ApiPropertyOptional({ description: 'Booking market (ISO 2 letter). Cities / hotels of this country are shown first, others are still returned', example: 'IN' })
+    @ApiPropertyOptional({ description: 'Country of the user (ISO 2 letter). Cities / hotels of this country are shown first, others are still returned', example: 'IN' })
     @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
     @IsOptional()
     @IsString()
     @Length(2, 2)
-    market?: string;
+    user_location?: string;
 }

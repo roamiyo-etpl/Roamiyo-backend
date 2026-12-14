@@ -592,16 +592,77 @@
             }
           },
           {
-            "name": "market",
+            "name": "user_location",
             "required": false,
             "in": "query",
-            "description": "Booking market (ISO 2 letter). Cities / hotels of this country are shown first, others are still returned",
+            "description": "Country of the user (ISO 2 letter). Cities / hotels of this country are shown first, others are still returned",
             "schema": {
               "example": "IN",
               "type": "string"
             }
           }
         ],
+        "responses": {
+          "200": {
+            "description": "Successful operation"
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        },
+        "tags": [
+          "Hotel V2"
+        ]
+      }
+    },
+    "/hotel/v2/autocomplete/selected": {
+      "post": {
+        "operationId": "SearchV2Controller_autocompleteSelected",
+        "parameters": [
+          {
+            "name": "Currency-Preference",
+            "in": "header",
+            "description": "Please enter preferred currency code. (3 digit currency code)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Ip-Address",
+            "in": "header",
+            "description": "Please enter IP address. (e.g., 127.0.0.1)",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Api-version",
+            "in": "header",
+            "description": "Please enter API version.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "v1"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HotelAutocompleteSelectedV2Dto"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful operation"
@@ -4014,6 +4075,31 @@
           "bookingRefId",
           "searchReqId",
           "paymentLogId"
+        ]
+      },
+      "HotelAutocompleteSelectedV2Dto": {
+        "type": "object",
+        "properties": {
+          "cityName": {
+            "type": "string",
+            "description": "cityName of the picked city suggestion",
+            "example": "bangalore"
+          },
+          "countryCode": {
+            "type": "string",
+            "description": "countryCode of the picked city suggestion (ISO 2 letter)",
+            "example": "IN"
+          },
+          "user_location": {
+            "type": "string",
+            "description": "Country of the user (ISO 2 letter). Same value as `user_location` of the autocomplete call",
+            "example": "IN"
+          }
+        },
+        "required": [
+          "cityName",
+          "countryCode",
+          "user_location"
         ]
       },
       "MapPointDto": {

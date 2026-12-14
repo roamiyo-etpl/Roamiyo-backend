@@ -22,6 +22,7 @@ import { HotelSearchFiltrationV2Dto } from './dtos/hotel-search-filtration-v2.dt
 import { InitiateResultResponse } from '../search/interfaces/initiate-result-response.interface';
 import { HotelSearchInitiateV2Dto } from './dtos/hotel-search-initiate-v2.dto';
 import { HotelAutocompleteV2Dto } from './dtos/hotel-autocomplete-v2.dto';
+import { HotelAutocompleteSelectedV2Dto } from './dtos/hotel-autocomplete-selected-v2.dto';
 import { HotelAutocompleteV2Response } from './interfaces/hotel-autocomplete-v2.interface';
 import { SearchV2Service } from './search-v2.service';
 import { HotelAutocompleteV2Service } from './hotel-autocomplete-v2.service';
@@ -50,6 +51,21 @@ export class SearchV2Controller {
             return await this.autocompleteService.autocomplete(hotelAutocompleteDto);
         } catch (error: unknown) {
             throwHotelApiError(error, 'Hotel autocomplete failed');
+        }
+    }
+
+    /* Called by the client when the user picks a city suggestion; the counters rank picked cities first for that user country */
+    @ApiResponse(SWG_SUCCESS_RESPONSE)
+    @ApiResponse(SWG_BAD_REQUEST_RESPONSE)
+    @ApiResponse(SWG_INTERNAL_SERVER_ERROR_RESPONSE)
+    @HttpCode(HttpStatus.OK)
+    @Post('autocomplete/selected')
+    async autocompleteSelected(@Body() selectedDto: HotelAutocompleteSelectedV2Dto): Promise<{ success: boolean }> {
+        try {
+            await this.autocompleteService.recordSelection(selectedDto);
+            return { success: true };
+        } catch (error: unknown) {
+            throwHotelApiError(error, 'Hotel autocomplete selection failed');
         }
     }
 
