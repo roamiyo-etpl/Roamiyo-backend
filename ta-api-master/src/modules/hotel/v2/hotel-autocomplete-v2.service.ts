@@ -74,7 +74,7 @@ export class HotelAutocompleteV2Service implements OnModuleInit {
             throw new BadRequestException('query must be at least 3 characters long');
         }
         const countryCode = dto.countryCode || null;
-        const market = dto.user_location || null;
+        const market = dto.market || null;
 
         // Cities users of this market picked most are ranked first. The counters' version is part of the cache key
         const picks = await this.cityPicks.getPicks(market);
@@ -98,7 +98,7 @@ export class HotelAutocompleteV2Service implements OnModuleInit {
         // Hotels of that city first, then the usual name matches (without duplicates). No city in the text -> unchanged
         const hotels = cityHotels.length > 0 ? this.mergeHotels(cityHotels, nameHotels) : nameHotels;
         console.log(
-            `[HOTEL-AUTOCOMPLETE-V2] query="${query}" country=${countryCode ?? 'ALL'} user_location=${market ?? 'ANY'} -> ${cities.length} cities, ${hotels.length} hotels in ${((Date.now() - startedAt) / 1000).toFixed(3)}s` +
+            `[HOTEL-AUTOCOMPLETE-V2] query="${query}" country=${countryCode ?? 'ALL'} market=${market ?? 'ANY'} -> ${cities.length} cities, ${hotels.length} hotels in ${((Date.now() - startedAt) / 1000).toFixed(3)}s` +
                 (cityQuery ? ` (city "${cityQuery.cityText}" + name "${cityQuery.nameWords.join(' ')}": ${cityHotels.length} hotels)` : ''),
         );
 
@@ -126,7 +126,7 @@ export class HotelAutocompleteV2Service implements OnModuleInit {
         if (!index.some((city) => this.geoKey(city) === cityKey)) {
             throw new BadRequestException('Unknown city');
         }
-        await this.cityPicks.record(cityKey, dto.user_location);
+        await this.cityPicks.record(cityKey, dto.market);
     }
 
     /**

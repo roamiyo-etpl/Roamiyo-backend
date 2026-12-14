@@ -23,5 +23,5 @@ export class HotelAutocompleteV2Dto {
     @IsOptional()
     @IsString()
     @Length(2, 2)
-    user_location?: string;
+    market?: string;
 }

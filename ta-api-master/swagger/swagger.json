@@ -592,7 +592,7 @@
             }
           },
           {
-            "name": "user_location",
+            "name": "market",
             "required": false,
             "in": "query",
             "description": "Country of the user (ISO 2 letter). Cities / hotels of this country are shown first, others are still returned",
@@ -4090,16 +4090,16 @@
             "description": "countryCode of the picked city suggestion (ISO 2 letter)",
             "example": "IN"
           },
-          "user_location": {
+          "market": {
             "type": "string",
-            "description": "Country of the user (ISO 2 letter). Same value as `user_location` of the autocomplete call",
+            "description": "Country of the user (ISO 2 letter). Same value as `market` of the autocomplete call",
             "example": "IN"
           }
         },
         "required": [
           "cityName",
           "countryCode",
-          "user_location"
+          "market"
         ]
       },
       "MapPointDto": {

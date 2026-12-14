@@ -20,9 +20,9 @@ export class HotelAutocompleteSelectedV2Dto {
     @Length(2, 2)
     countryCode: string;
 
-    @ApiProperty({ description: 'Country of the user (ISO 2 letter). Same value as `user_location` of the autocomplete call', example: 'IN' })
+    @ApiProperty({ description: 'Country of the user (ISO 2 letter). Same value as `market` of the autocomplete call', example: 'IN' })
     @Transform(trimUpper)
     @IsString()
     @Length(2, 2)
-    user_location: string;
+    market: string;
 }
