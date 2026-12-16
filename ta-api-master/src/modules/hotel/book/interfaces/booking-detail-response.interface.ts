@@ -1,6 +1,7 @@
 import { paxesData } from "src/shared/entities/bookings.entity";
 import { StarRatingEnum } from "src/shared/entities/hotel-master.entity";
 import { ContactDetailsDto } from "../dtos/hotel-book-initiate.dto";
+import { HotelInvoice } from "src/shared/utilities/hotel/hotel-invoice.utility";
 import { HotelImageSizes } from "src/modules/dump/hotel/interfaces/hotel-detail.interface";
 
 export interface BookingDetailResponse {
@@ -25,6 +26,7 @@ export interface BookingDetailResponse {
     roomInfo?: any[] | null;
     isRefundable?: boolean;
     termsCancellationPolicy?: string | null;
+    invoice?: HotelInvoice;
 }
 
 export interface HotelResponseInterface {

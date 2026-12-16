@@ -4,6 +4,7 @@ import { SupplierCredService } from 'src/modules/generic/supplier-credientials/s
 import { HotelProviderUtility } from 'src/shared/utilities/hotel/hotel-provider.utility';
 import { Generic } from 'src/shared/utilities/flight/generic.utility';
 import { throwHotelApiError } from 'src/shared/utilities/hotel/hotel-error.utility';
+import { extractHotelInvoice } from 'src/shared/utilities/hotel/hotel-invoice.utility';
 
 
 
@@ -96,6 +97,7 @@ export class HotelOrderDetailService {
       },
       rooms: [] as any[],
       termsCancellationPolicy: apiResponse.Rooms[0].CancellationPolicy || null,
+      invoice: extractHotelInvoice(null, apiResponse),
     };
 
     // Loop through rooms
