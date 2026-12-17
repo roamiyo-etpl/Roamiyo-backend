@@ -374,7 +374,7 @@ export class TboCancellationService {
             console.log("[TBO-CANCEL][STEP-5] Calling getChangeRequestStatus");
 
             // One status call per ticket's change request; amounts are summed below.
-            const statusResults = [];
+            const statusResults: any[] = [];
             for (const crId of changeRequestIds) {
                 statusResults.push(
                     await this.getChangeRequestStatus({
