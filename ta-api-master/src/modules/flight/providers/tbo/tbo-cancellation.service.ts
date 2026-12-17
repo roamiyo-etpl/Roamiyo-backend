@@ -351,8 +351,13 @@ export class TboCancellationService {
             const changeRequestId =
                 sendChangeRequestResult.changeRequestId;
 
-            console.log("[TBO-CANCEL][STEP-4] changeRequestId:",
-                changeRequestId
+            const changeRequestIds =
+                sendChangeRequestResult.changeRequestIds?.length
+                    ? sendChangeRequestResult.changeRequestIds
+                    : (changeRequestId ? [changeRequestId] : []);
+
+            console.log("[TBO-CANCEL][STEP-4] changeRequestIds:",
+                changeRequestIds
             );
 
             if (!changeRequestId) {
@@ -368,18 +373,26 @@ export class TboCancellationService {
             // STEP 5: GET CHANGE REQUEST STATUS
             console.log("[TBO-CANCEL][STEP-5] Calling getChangeRequestStatus");
 
-            const getStatusResult =
-                await this.getChangeRequestStatus({
-                    changeRequestId,
-                    providerCred,
-                    authToken,
-                    headers,
-                    logPrefix,
-                    booking,
-                    cancelReq,
-                });
+            // One status call per ticket's change request; amounts are summed below.
+            const statusResults = [];
+            for (const crId of changeRequestIds) {
+                statusResults.push(
+                    await this.getChangeRequestStatus({
+                        changeRequestId: crId,
+                        providerCred,
+                        authToken,
+                        headers,
+                        logPrefix,
+                        booking,
+                        cancelReq,
+                    })
+                );
+            }
 
-            console.log("[TBO-CANCEL][STEP-5] getChangeRequestStatus response:",
+            const getStatusResult =
+                this.combineChangeRequestStatuses(statusResults);
+
+            console.log("[TBO-CANCEL][STEP-5] getChangeRequestStatus combined response:",
                 JSON.stringify(getStatusResult, null, 2)
             );
 
@@ -415,6 +428,7 @@ export class TboCancellationService {
                 getStatusResult.creditNoteCreatedOn;
 
             finalResponse.changeRequestId = changeRequestId;
+            finalResponse.changeRequestIds = changeRequestIds;
             finalResponse.traceId = getStatusResult.traceId;
 
             console.log("[TBO-CANCEL][STEP-6] Final response:",
@@ -444,6 +458,55 @@ export class TboCancellationService {
 
             return finalResponse;
         }
+    }
+
+    /** Unique ChangeRequestIds from SendChangeRequest (TBO returns one per ticket). */
+    private extractChangeRequestIds(response: any): number[] {
+        const infos = response?.Response?.TicketCRInfo;
+        const list = Array.isArray(infos) ? infos : [];
+        const ids: number[] = [];
+        for (const info of list) {
+            const id = info?.ChangeRequestId;
+            if (id != null && id !== '' && !ids.includes(id)) ids.push(id);
+        }
+        return ids;
+    }
+
+    /**
+     * Merge per-ticket GetChangeRequestStatus results into one booking-level result:
+     * amounts are summed; success / completed only when every ticket is; the status
+     * shown is the first ticket that is not completed (else the first one).
+     */
+    private combineChangeRequestStatuses(results: any[]) {
+        if (results.length <= 1) return results[0];
+
+        const round2 = (n: number) => Math.round(n * 100) / 100;
+        const sum = (key: string) =>
+            round2(results.reduce((acc, r) => acc + (Number(r?.[key]) || 0), 0));
+
+        const notCompleted = results.find(
+            (r) => r?.changeRequestStatus !== CancellationStatus.Completed
+        );
+        const failed = results.find((r) => r?.responseStatus !== 1);
+        const headline = failed ?? notCompleted ?? results[0];
+
+        const creditNotes = [
+            ...new Set(results.map((r) => r?.creditNoteNo).filter(Boolean)),
+        ];
+
+        return {
+            changeRequestId: results[0]?.changeRequestId,
+            refundedAmount: sum('refundedAmount'),
+            cancellationCharge: sum('cancellationCharge'),
+            serviceTaxOnRAF: sum('serviceTaxOnRAF'),
+            changeRequestStatus: headline?.changeRequestStatus ?? 0,
+            traceId: results[0]?.traceId,
+            responseStatus: failed ? failed.responseStatus : 1,
+            error: headline?.error,
+            creditNoteNo: creditNotes.length ? creditNotes.join(',').slice(0, 255) : null,
+            creditNoteCreatedOn:
+                results.find((r) => r?.creditNoteCreatedOn)?.creditNoteCreatedOn ?? null,
+        };
     }
 
     /**
@@ -645,14 +708,15 @@ export class TboCancellationService {
             // STEP 6: PARSE RESPONSE
             console.log("[SEND-CHANGE-REQUEST][STEP-6] Parsing response");
 
-            const changeRequestId =
-                response?.Response?.TicketCRInfo?.[0]?.ChangeRequestId;
+            // TBO returns one TicketCRInfo entry (own ChangeRequestId) per ticket/passenger.
+            const changeRequestIds = this.extractChangeRequestIds(response);
+            const changeRequestId = changeRequestIds[0];
 
             const success =
                 response?.Response?.ResponseStatus === 1;
 
-            console.log("[SEND-CHANGE-REQUEST][STEP-6] changeRequestId:",
-                changeRequestId
+            console.log("[SEND-CHANGE-REQUEST][STEP-6] changeRequestIds:",
+                changeRequestIds
             );
 
             console.log("[SEND-CHANGE-REQUEST][STEP-6] success:",
@@ -662,6 +726,7 @@ export class TboCancellationService {
             const finalResult = {
                 success,
                 changeRequestId,
+                changeRequestIds,
                 response,
             };
 
@@ -681,6 +746,7 @@ export class TboCancellationService {
             const errorResult = {
                 success: false,
                 changeRequestId: null,
+                changeRequestIds: [] as number[],
                 error: error.message,
             };
 

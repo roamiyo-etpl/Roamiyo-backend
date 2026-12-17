@@ -12,6 +12,8 @@ export class CancelResponse {
     creditNoteNo?: string;
     creditNoteCreatedOn?: string;
     changeRequestId?: number;
+    /** Flight TBO: every ChangeRequestId (one per ticket). changeRequestId stays the first one. */
+    changeRequestIds?: number[];
     traceId?: string;
     /** UUID of the row saved in `cancellations` after a successful supplier call */
     cancellationId?: string;
