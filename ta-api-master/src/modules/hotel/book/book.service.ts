@@ -15,6 +15,7 @@ import { HotelProviderUtility } from 'src/shared/utilities/hotel/hotel-provider.
 import { BookingDetailResponse } from './interfaces/booking-detail-response.interface';
 import { PaymentStatus } from 'src/shared/entities/booking-logs.entity';
 import { extractHotelErrorMessage, throwHotelApiError } from 'src/shared/utilities/hotel/hotel-error.utility';
+import { extractHotelInvoice } from 'src/shared/utilities/hotel/hotel-invoice.utility';
 
 @Injectable()
 export class HotelBookService {
@@ -173,6 +174,11 @@ export class HotelBookService {
 
             if (confirmationSucceeded) {
 
+                const invoice = extractHotelInvoice(
+                    supplierDetails.supplierResponse,
+                    supplierDetails.supplierOrderDetails,
+                );
+
                 const apiResponse = {
                     booking: {
                         request: initiateBookingLog.data.originalBookRequest,
@@ -184,6 +190,7 @@ export class HotelBookService {
                             searchReqId: searchReqId,
                             mode: bookingMode,
                             supplierBookingId: supplierDetails.supplierResponse.BookingId,
+                            invoice,
                         },
                     },
                     orderDetails: [
@@ -208,6 +215,7 @@ export class HotelBookService {
                     searchReqId: searchReqId,
                     mode: bookingMode,
                     supplierBookingId: supplierDetails.supplierResponse.BookingId,
+                    invoice,
                 }
             } else {
                 await this.bookRepository.updateBookingWithSupplierFailed({
@@ -337,9 +345,14 @@ export class HotelBookService {
             }
 
             this.logger.log(`[getBookingDetails] success | bookingRefId=${bookingRefId}`);
+            const supplierResponse: any = bookingData.supplier_response;
             return {
                 ...bookingData.api_response.orderDetails[0],
                 mode: bookingData.api_response?.booking?.response?.mode || fallbackMode,
+                invoice: extractHotelInvoice(
+                    supplierResponse?.bookSupplierResponse?.[0]?.response,
+                    supplierResponse?.orderDetailsSupplierResponse?.[0],
+                ),
             };
 
         } catch (error: any) {

@@ -1,3 +1,5 @@
+import { HotelInvoice } from 'src/shared/utilities/hotel/hotel-invoice.utility';
+
 export class HotelBookConfirmationResponse {
     success: boolean;
     message: string;
@@ -6,7 +8,7 @@ export class HotelBookConfirmationResponse {
     bookingRefId: string;
     supplierBookingId: string;
     bookingStatus: string;
-
+    invoice?: HotelInvoice;
 }
 
 // export interface BookingData {

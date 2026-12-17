@@ -6,7 +6,15 @@ import { Cacheable } from 'cacheable';
 import { TboHotelListEntity } from 'src/modules/dump/hotel/entities/tbo-hotel-list.entity';
 import { HotelCityGeoEntity } from './entities/hotel-city-geo.entity';
 import { HotelAutocompleteV2Dto } from './dtos/hotel-autocomplete-v2.dto';
+import { HotelAutocompleteSelectedV2Dto } from './dtos/hotel-autocomplete-selected-v2.dto';
+import { CityPicks, HotelCityPickV2Service } from './hotel-city-pick-v2.service';
 import { AutocompleteGeoLocation, CitySuggestion, HotelAutocompleteV2Response, HotelSuggestion } from './interfaces/hotel-autocomplete-v2.interface';
+import { CityQuery, detectCityQuery } from './utils/hotel-city-query.util';
+
+/* Only hotels of this country, or of every other country */
+type HotelCountryFilter = { country?: string; exceptCountry?: string };
+
+const HOTEL_COLUMNS = 'tbo_hotel_id, hotel_name, address_line1, address_line2, city_name, country_code, country_name, star_rating, latitude, longitude';
 
 interface CityIndexEntry {
     normName: string;
@@ -25,11 +33,15 @@ interface CityIndexEntry {
 export class HotelAutocompleteV2Service implements OnModuleInit {
     private readonly logger = new Logger(HotelAutocompleteV2Service.name);
 
-    private static readonly MAX_CITIES = 8;
+    private static readonly MAX_CITIES = 10;
     private static readonly MAX_HOTELS = 20;
     private static readonly CITY_INDEX_TTL_MS = 24 * 60 * 60 * 1000;
     private static readonly CITY_INDEX_MAX_WAIT_MS = 3000;
     private static readonly HOTEL_QUERY_TIMEOUT_MS = 8000;
+    /* First (single query) attempt of the hotel lookup; slower than this -> very common word -> walk the star ratings instead */
+    private static readonly HOTEL_FAST_QUERY_MS = 1500;
+    /* null = hotels without a rating, last */
+    private static readonly STAR_TIERS: (number | null)[] = [5, 4, 3, 2, 1, 0, null];
     private static readonly QUERY_CACHE_TTL = '6h';
     private static readonly GEOCODE_RETRY_AFTER_MS = 60 * 60 * 1000;
     private static readonly GEOCODE_URL = 'https://maps.googleapis.com/maps/api/geocode/json';
@@ -48,6 +60,7 @@ export class HotelAutocompleteV2Service implements OnModuleInit {
         private readonly hotelListRepo: Repository<TboHotelListEntity>,
         @InjectRepository(HotelCityGeoEntity)
         private readonly cityGeoRepo: Repository<HotelCityGeoEntity>,
+        private readonly cityPicks: HotelCityPickV2Service,
     ) {}
 
     onModuleInit(): void {
@@ -63,16 +76,30 @@ export class HotelAutocompleteV2Service implements OnModuleInit {
         const countryCode = dto.countryCode || null;
         const market = dto.market || null;
 
-        const cacheKey = `HOTEL_AUTOCOMPLETE_V2-${countryCode ?? 'ALL'}-${market ?? 'ANY'}-${query}`;
+        // Cities users of this market picked most are ranked first. The counters' version is part of the cache key
+        const picks = await this.cityPicks.getPicks(market);
+
+        const cacheKey = `HOTEL_AUTOCOMPLETE_V2-${countryCode ?? 'ALL'}-${market ?? 'ANY'}-${picks.version}-${query}`;
         const cached = await this.queryCache.get<HotelAutocompleteV2Response>(cacheKey);
         if (cached) {
             return cached;
         }
 
         const startedAt = Date.now();
-        const [cities, hotels] = await Promise.all([this.findCities(query, countryCode, market), this.findHotels(query, countryCode, market)]);
+        // Checked before the lookups: if the index finishes while they run, this response may still have no cities and must not be cached
+        const cityIndexReady = this.cityIndex.length > 0;
+        // "taj bangalore": hotel name + city in one text. Only the in-memory city index is used, so this adds no wait
+        const cityQuery = detectCityQuery(query, this.cityIndex, countryCode, market);
+        const [cities, nameHotels, cityHotels] = await Promise.all([
+            this.findCities(query, countryCode, market, picks),
+            this.findHotels(query, countryCode, market),
+            cityQuery ? this.findHotelsInCity(cityQuery) : Promise.resolve([] as HotelSuggestion[]),
+        ]);
+        // Hotels of that city first, then the usual name matches (without duplicates). No city in the text -> unchanged
+        const hotels = cityHotels.length > 0 ? this.mergeHotels(cityHotels, nameHotels) : nameHotels;
         console.log(
-            `[HOTEL-AUTOCOMPLETE-V2] query="${query}" country=${countryCode ?? 'ALL'} market=${market ?? 'ANY'} -> ${cities.length} cities, ${hotels.length} hotels in ${((Date.now() - startedAt) / 1000).toFixed(3)}s`,
+            `[HOTEL-AUTOCOMPLETE-V2] query="${query}" country=${countryCode ?? 'ALL'} market=${market ?? 'ANY'} -> ${cities.length} cities, ${hotels.length} hotels in ${((Date.now() - startedAt) / 1000).toFixed(3)}s` +
+                (cityQuery ? ` (city "${cityQuery.cityText}" + name "${cityQuery.nameWords.join(' ')}": ${cityHotels.length} hotels)` : ''),
         );
 
         const response: HotelAutocompleteV2Response = {
@@ -84,16 +111,28 @@ export class HotelAutocompleteV2Service implements OnModuleInit {
         };
 
         // Not cached while the city index is still building (that response has no cities)
-        if (this.cityIndex.length > 0) {
+        if (cityIndexReady) {
             await this.queryCache.set(cacheKey, response, HotelAutocompleteV2Service.QUERY_CACHE_TTL);
         }
         return response;
     }
 
     /**
+     * The user picked a city suggestion: +1 for it in the user's country. Unknown cities are rejected.
+     */
+    async recordSelection(dto: HotelAutocompleteSelectedV2Dto): Promise<void> {
+        const cityKey = this.geoKey({ countryCode: dto.countryCode, normName: this.normalize(dto.cityName) });
+        const index = await this.getCityIndex();
+        if (!index.some((city) => this.geoKey(city) === cityKey)) {
+            throw new BadRequestException('Unknown city');
+        }
+        await this.cityPicks.record(cityKey, dto.market);
+    }
+
+    /**
      * Cities whose name (or a word in it) starts with the query: "del" -> Delhi, New Delhi; not Adelaide
      */
-    private async findCities(query: string, countryCode: string | null, market: string | null): Promise<CitySuggestion[]> {
+    private async findCities(query: string, countryCode: string | null, market: string | null, picks: CityPicks): Promise<CitySuggestion[]> {
         let index: CityIndexEntry[];
         try {
             // Right after startup the index may still be building: don't hold the user for it, return hotels only
@@ -109,18 +148,16 @@ export class HotelAutocompleteV2Service implements OnModuleInit {
             return [];
         }
 
-        // Score: bigger cities first, boosted when the name starts with the query and when the city is in the market country
-        // ("del" + market IN -> New Delhi, Delhi before Playa del Carmen; "del" alone -> New Delhi before Del, US)
-        const score = (city: CityIndexEntry): number =>
-            Math.log(1 + city.hotelCount) +
-            (city.normName.startsWith(query) ? 2 : 0) +
-            (city.normName === query ? 1 : 0) +
-            (market && city.countryCode === market ? 3 : 0);
+        // Score inside a group: bigger cities first, boosted when the name starts with the query
+        // ("del" alone -> New Delhi before Del, US)
+        const score = (city: CityIndexEntry): number => Math.log(1 + city.hotelCount) + (city.normName.startsWith(query) ? 2 : 0) + (city.normName === query ? 1 : 0);
 
+        // Order: 1) cities users of this market picked at least MIN_PICKS times (more picks first),
+        // 2) other cities of the market country ("ban" + IN -> Bangalore, Banjar before Bangkok), 3) the rest. Each group by score
         const candidates = index
             .filter((city) => (!countryCode || city.countryCode === countryCode) && (city.normName.startsWith(query) || city.normName.includes(` ${query}`)))
-            .map((city) => ({ city, score: score(city) }))
-            .sort((a, b) => b.score - a.score)
+            .map((city) => ({ city, picked: picks.cities.get(this.geoKey(city)) ?? 0, inMarket: market && city.countryCode === market ? 1 : 0, score: score(city) }))
+            .sort((a, b) => b.picked - a.picked || b.inMarket - a.inMarket || b.score - a.score)
             .map(({ city }) => city);
 
         // TBO has name variants of the same city ("Mumbai/Bombay", "Mumbai Maharashtra"): fold them into the bigger city
@@ -167,48 +204,183 @@ export class HotelAutocompleteV2Service implements OnModuleInit {
      */
     private async findHotels(query: string, countryCode: string | null, market: string | null): Promise<HotelSuggestion[]> {
         const escaped = query.replace(/[\\%_]/g, '\\$&');
-        const params: (string | number)[] = [`${escaped}%`, `% ${escaped}%`];
-        let countryFilter = '';
-        if (countryCode) {
-            params.push(countryCode);
-            countryFilter = `AND country_code = $${params.length}`;
+        const patterns: [string, string] = [`${escaped}%`, `% ${escaped}%`];
+        const max = HotelAutocompleteV2Service.MAX_HOTELS;
+
+        // Hotels of the user's country come first. Asking for them alone is much cheaper than ranking every match in the
+        // world ("the" matches ~78,000 hotels, ~7 s; only in India ~60 ms), and for a common word they already fill the list.
+        if (market && (!countryCode || countryCode === market)) {
+            const own = await this.queryHotels(patterns, { country: market }, max);
+            if (own.length >= max || countryCode) {
+                return own;
+            }
+            // Fewer than MAX in the user's country: fill up with the best of the other countries
+            return [...own, ...(await this.queryHotels(patterns, { exceptCountry: market }, max - own.length))];
         }
-        let marketOrder = '';
-        if (market) {
-            params.push(market);
-            marketOrder = `CASE WHEN country_code = $${params.length} THEN 0 ELSE 1 END,`;
+        return this.queryHotels(patterns, countryCode ? { country: countryCode } : {}, max);
+    }
+
+    /**
+     * One hotel-name lookup, best first: name starts with the query, then higher star rating, then name.
+     * Optional country filter: only that country, or everything except it.
+     */
+    private async queryHotels(patterns: [string, string], filter: HotelCountryFilter, limit: number): Promise<HotelSuggestion[]> {
+        const [prefixPattern, wordPattern] = patterns;
+        const params: (string | number)[] = [prefixPattern, wordPattern];
+        const countryFilter = this.countryFilterSql(filter, params);
+        params.push(limit);
+
+        try {
+            // Normal words: one query ranks every match. Fast budget: a very common word has tens of thousands of matches
+            const rows = await this.runHotelQuery(
+                `SELECT ${HOTEL_COLUMNS}
+                 FROM tbo_hotel_list
+                 WHERE (hotel_name ILIKE $1 OR hotel_name ILIKE $2) ${countryFilter}
+                 ORDER BY CASE WHEN hotel_name ILIKE $1 THEN 0 ELSE 1 END, star_rating DESC NULLS LAST, hotel_name ASC
+                 LIMIT $${params.length}`,
+                params,
+                HotelAutocompleteV2Service.HOTEL_FAST_QUERY_MS,
+            );
+            return rows.map((row) => this.toHotelSuggestion(row));
+        } catch (error) {
+            if (this.isQueryTimeout(error)) {
+                return this.queryHotelsByRating(patterns, filter, limit);
+            }
+            this.logger.error('[HOTEL-AUTOCOMPLETE-V2] hotel lookup failed', error);
+            return [];
         }
+    }
+
+    /**
+     * Same result as queryHotels for a very common word ("the", "hotel"), without ranking every match:
+     * best rating first (5 stars, then 4 ...) and stop as soon as `limit` hotels are found.
+     * Order stays: names that start with the query first, then names that only have a word starting with it; each by rating, then name.
+     * Uses idx_tbo_hotel_list_star_rating.
+     */
+    private async queryHotelsByRating([prefixPattern, wordPattern]: [string, string], filter: HotelCountryFilter, limit: number): Promise<HotelSuggestion[]> {
+        const startedAt = Date.now();
+        const found: HotelSuggestion[] = [];
+        const phases = [
+            { pattern: prefixPattern, notPattern: null as string | null },
+            { pattern: wordPattern, notPattern: prefixPattern },
+        ];
+
+        try {
+            for (const phase of phases) {
+                for (const stars of HotelAutocompleteV2Service.STAR_TIERS) {
+                    const remaining = limit - found.length;
+                    const timeLeft = HotelAutocompleteV2Service.HOTEL_QUERY_TIMEOUT_MS - (Date.now() - startedAt);
+                    if (remaining <= 0) {
+                        return found;
+                    }
+                    if (timeLeft < 300) {
+                        this.logger.warn(`[HOTEL-AUTOCOMPLETE-V2] hotel lookup by rating ran out of time, returning ${found.length} hotel(s)`);
+                        return found;
+                    }
+
+                    const params: (string | number)[] = [phase.pattern];
+                    let notClause = '';
+                    if (phase.notPattern) {
+                        params.push(phase.notPattern);
+                        notClause = `AND hotel_name NOT ILIKE $${params.length}`;
+                    }
+                    const countryFilter = this.countryFilterSql(filter, params);
+                    params.push(remaining);
+                    const starClause = stars === null ? 'star_rating IS NULL' : `star_rating = ${stars}`;
+
+                    const rows = await this.runHotelQuery(
+                        `SELECT ${HOTEL_COLUMNS}
+                         FROM tbo_hotel_list
+                         WHERE hotel_name ILIKE $1 ${notClause} ${countryFilter} AND ${starClause}
+                         ORDER BY hotel_name ASC
+                         LIMIT $${params.length}`,
+                        params,
+                        timeLeft,
+                    );
+                    found.push(...rows.map((row) => this.toHotelSuggestion(row)));
+                }
+            }
+        } catch (error) {
+            // Whatever was found so far is still a valid (shorter) list
+            this.logger.error(`[HOTEL-AUTOCOMPLETE-V2] hotel lookup by rating failed after ${found.length} hotel(s)`, error);
+        }
+        return found;
+    }
+
+    private countryFilterSql(filter: HotelCountryFilter, params: (string | number)[]): string {
+        if (filter.country) {
+            params.push(filter.country);
+            return `AND country_code = $${params.length}`;
+        }
+        if (filter.exceptCountry) {
+            params.push(filter.exceptCountry);
+            return `AND country_code IS DISTINCT FROM $${params.length}`;
+        }
+        return '';
+    }
+
+    /* statement_timeout makes Postgres itself cancel a slow lookup instead of piling up */
+    private async runHotelQuery(sql: string, params: (string | number)[], timeoutMs: number): Promise<any[]> {
+        return this.hotelListRepo.manager.transaction(async (manager) => {
+            await manager.query(`SET LOCAL statement_timeout = ${Math.max(1, Math.floor(timeoutMs))}`);
+            return manager.query(sql, params);
+        });
+    }
+
+    /* 57014 = query_canceled (statement_timeout) */
+    private isQueryTimeout(error: any): boolean {
+        return error?.code === '57014' || error?.driverError?.code === '57014';
+    }
+
+    /**
+     * "taj bangalore" -> hotels in Bengaluru (all TBO spellings, by city code) with a name word starting with "taj", best rated first
+     */
+    private async findHotelsInCity(cityQuery: CityQuery): Promise<HotelSuggestion[]> {
+        const params: (string | number | string[])[] = [cityQuery.cityCodes, cityQuery.countryCode];
+        const nameConditions = cityQuery.nameWords.map((word) => {
+            const escaped = word.replace(/[\\%_]/g, '\\$&');
+            params.push(`${escaped}%`, `% ${escaped}%`);
+            return `(hotel_name ILIKE $${params.length - 1} OR hotel_name ILIKE $${params.length})`;
+        });
         params.push(HotelAutocompleteV2Service.MAX_HOTELS);
 
         try {
-            // statement_timeout makes Postgres itself cancel a slow lookup (e.g. trigram index missing) instead of piling up
             const rows: any[] = await this.hotelListRepo.manager.transaction(async (manager) => {
                 await manager.query(`SET LOCAL statement_timeout = ${HotelAutocompleteV2Service.HOTEL_QUERY_TIMEOUT_MS}`);
                 return manager.query(
                     `SELECT tbo_hotel_id, hotel_name, address_line1, address_line2, city_name, country_code, country_name, star_rating, latitude, longitude
                      FROM tbo_hotel_list
-                     WHERE (hotel_name ILIKE $1 OR hotel_name ILIKE $2) ${countryFilter}
-                     ORDER BY ${marketOrder} CASE WHEN hotel_name ILIKE $1 THEN 0 ELSE 1 END, star_rating DESC NULLS LAST, hotel_name ASC
+                     WHERE city_id = ANY($1) AND country_code = $2 AND ${nameConditions.join(' AND ')}
+                     ORDER BY CASE WHEN hotel_name ILIKE $3 THEN 0 ELSE 1 END, star_rating DESC NULLS LAST, hotel_name ASC
                      LIMIT $${params.length}`,
                     params,
                 );
             });
-
-            return rows.map((row) => ({
-                type: 'hotel',
-                hotelCode: row.tbo_hotel_id,
-                hotelName: row.hotel_name ?? '',
-                cityName: row.city_name ?? '',
-                countryCode: row.country_code ?? '',
-                countryName: row.country_name ?? '',
-                starRating: Number(row.star_rating) || 0,
-                address: [row.address_line1, row.address_line2].filter(Boolean).join(', '),
-                geoLocation: this.toGeo(row.latitude, row.longitude),
-            }));
+            return rows.map((row) => this.toHotelSuggestion(row));
         } catch (error) {
-            this.logger.error('[HOTEL-AUTOCOMPLETE-V2] hotel lookup failed', error);
+            this.logger.error('[HOTEL-AUTOCOMPLETE-V2] hotel lookup by city failed', error);
             return [];
         }
+    }
+
+    /** City hotels first, then name matches not already listed, at most MAX_HOTELS */
+    private mergeHotels(first: HotelSuggestion[], second: HotelSuggestion[]): HotelSuggestion[] {
+        const seen = new Set(first.map((hotel) => hotel.hotelCode));
+        return [...first, ...second.filter((hotel) => !seen.has(hotel.hotelCode))].slice(0, HotelAutocompleteV2Service.MAX_HOTELS);
+    }
+
+    private toHotelSuggestion(row: any): HotelSuggestion {
+        return {
+            type: 'hotel',
+            hotelCode: row.tbo_hotel_id,
+            hotelName: row.hotel_name ?? '',
+            cityName: row.city_name ?? '',
+            countryCode: row.country_code ?? '',
+            countryName: row.country_name ?? '',
+            starRating: Number(row.star_rating) || 0,
+            address: [row.address_line1, row.address_line2].filter(Boolean).join(', '),
+            geoLocation: this.toGeo(row.latitude, row.longitude),
+        };
     }
 
     /**

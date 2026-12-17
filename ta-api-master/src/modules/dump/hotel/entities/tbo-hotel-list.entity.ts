@@ -16,6 +16,8 @@ const PropertyTypeEnumValue = Object.keys(PropertyTypeEnum)
 @Index(['cityId'])
 @Index(['countryCode'])
 @Index(['propertyType'])
+/* v2 autocomplete walks the star ratings from 5 down for very common words ("the"): see sql/hotel_star_rating_index.sql */
+@Index('idx_tbo_hotel_list_star_rating', ['starRating'])
 /* Created manually with SQL (trigram / lat-lng). synchronize: false so TypeORM sync does not drop them */
 @Index('idx_tbo_hotel_list_hotel_name_trgm', { synchronize: false })
 @Index('idx_tbo_hotel_list_lat_lng', { synchronize: false })

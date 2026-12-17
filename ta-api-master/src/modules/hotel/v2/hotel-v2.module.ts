@@ -13,6 +13,8 @@ import { TboHotelListEntity } from 'src/modules/dump/hotel/entities/tbo-hotel-li
 import { TboHotelAdditionalDetailsEntity } from 'src/modules/dump/hotel/entities/tbo-hotel-additional-details.entity';
 import { TboHotelImagesEntity } from 'src/modules/dump/hotel/entities/tbo-hotel-images.entity';
 import { HotelCityGeoEntity } from './entities/hotel-city-geo.entity';
+import { HotelCityPickEntity } from './entities/hotel-city-pick.entity';
+import { HotelCityPickV2Service } from './hotel-city-pick-v2.service';
 import { TboV2Repository } from './tbo-v2.repository';
 import { SearchV2Controller } from './search-v2.controller';
 import { SearchV2Service } from './search-v2.service';
@@ -25,13 +27,14 @@ import { HotelAutocompleteV2Service } from './hotel-autocomplete-v2.service';
  */
 @Module({
     imports: [
-        TypeOrmModule.forFeature([HotelMasterEntity, TboHotelListEntity, TboHotelAdditionalDetailsEntity, TboHotelImagesEntity, HotelCityGeoEntity]),
+        TypeOrmModule.forFeature([HotelMasterEntity, TboHotelListEntity, TboHotelAdditionalDetailsEntity, TboHotelImagesEntity, HotelCityGeoEntity, HotelCityPickEntity]),
         GenericModule,
     ],
     controllers: [SearchV2Controller],
     providers: [
         SearchV2Service,
         HotelAutocompleteV2Service,
+        HotelCityPickV2Service,
         SearchService,
         ProvidersSearchService,
         HotelbedsSearchService,

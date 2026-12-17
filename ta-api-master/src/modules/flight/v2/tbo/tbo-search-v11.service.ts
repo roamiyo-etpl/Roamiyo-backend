@@ -30,8 +30,9 @@ import { istTime, seconds } from "../utils/timing.util";
  * Differences from V10 search:
  * - Endpoint comes from env TBO_V11_SEARCH_URL (auth/token still from provider_master TBO row).
  * - V11 no longer returns FareRules, MiniFareRules, FareInclusions (moved to FareRule / FareUpsell).
- * - Nothing is filtered: no de-duplication, no OB/IB pairing. Every result TBO sends is returned,
- *   with every TBO key passed through as-is (all fare types: Saver, Publish, Corporate, etc.).
+ * - No OB/IB pairing. Every TBO key is passed through as-is (all fare types: Saver, Publish, Corporate, etc.).
+ * - Same fare from several TBO sources (e.g. SpiceJet direct, SpiceJetCoupon, SpiceJetTBF): only the
+ *   lowest OfferedFare is returned, see removeDuplicateFares. The supplier log keeps every result.
  * - Domestic return: Results[0] (OB) -> route, Results[1] (IB) -> inboundRoute.
  */
 @Injectable()
@@ -70,6 +71,9 @@ export class TboSearchV11Service {
     let requestBody;
     let searchResult;
     let searchResponse: StartRoutingV2Response | undefined;
+    /* Every result TBO sent, before duplicate fares are removed: goes to the supplier log only */
+    let fullSearchResponse: StartRoutingV2Response | undefined;
+    let duplicateFares: Record<string, unknown> | null = null;
     const startTime = Date.now();
     let endTime = startTime;
 
@@ -88,10 +92,29 @@ export class TboSearchV11Service {
         `${tag} TBO V11 Search responded at ${istTime(endTime)} | TBO took ${seconds(endTime - startTime)} (started ${istTime(startTime)})`,
       );
 
-      searchResponse = this.convertingResponse(searchRequest, searchResult);
+      fullSearchResponse = this.convertingResponse(searchRequest, searchResult);
       const convertEnd = Date.now();
       console.log(
-        `${tag} conversion done at ${istTime(convertEnd)} | took ${seconds(convertEnd - endTime)} | OB/combined ${searchResponse.route.length}, IB ${searchResponse.inboundRoute.length}`,
+        `${tag} conversion done at ${istTime(convertEnd)} | took ${seconds(convertEnd - endTime)} | OB/combined ${fullSearchResponse.route.length}, IB ${fullSearchResponse.inboundRoute.length}`,
+      );
+
+      /* Same flight + same fare from several TBO sources -> lowest OfferedFare only (OB and IB separately) */
+      const outbound = this.removeDuplicateFares(fullSearchResponse.route);
+      const inbound = this.removeDuplicateFares(fullSearchResponse.inboundRoute);
+      searchResponse = Object.assign(new StartRoutingV2Response(), fullSearchResponse, {
+        route: outbound.kept,
+        inboundRoute: inbound.kept,
+      });
+      if (fullSearchResponse.count) {
+        searchResponse.count = outbound.kept.length + inbound.kept.length;
+      }
+      duplicateFares = {
+        outbound: { fromTbo: fullSearchResponse.route.length, sent: outbound.kept.length },
+        inbound: { fromTbo: fullSearchResponse.inboundRoute.length, sent: inbound.kept.length },
+        removedSolutionIds: [...outbound.removed, ...inbound.removed].map((route) => route.solutionId?.[0]),
+      };
+      console.log(
+        `${tag} duplicate fares removed: OB ${fullSearchResponse.route.length} -> ${outbound.kept.length}, IB ${fullSearchResponse.inboundRoute.length} -> ${inbound.kept.length}`,
       );
 
       return searchResponse;
@@ -102,12 +125,14 @@ export class TboSearchV11Service {
         "There is an issue while fetching data from the providers.",
       );
     } finally {
-      /* Full log (our request, TBO request, complete raw TBO response, our response).
+      /* Full log (our request, TBO request, complete raw TBO response, our response with every
+         TBO result, i.e. before duplicate fares are removed, + what was removed).
          Content is built here; the write runs in setImmediate, after the response is sent:
          it stringifies the whole TBO + our response synchronously (local file + Azure) */
       const logsWithRes = {
         ApiRequest: searchReq,
-        ApiResponse: searchResponse ?? null,
+        ApiResponse: fullSearchResponse ?? null,
+        ApiResponseDuplicateFares: duplicateFares,
         ApiResponseTime: `${(Date.now() - startTime) / 1000} seconds`,
         supplierEndpoint: endpoint,
         supplierRequest: requestBody ?? null,
@@ -239,6 +264,58 @@ export class TboSearchV11Service {
     this.addTboPassthrough(searchResponse, results, ["Response"]);
 
     return searchResponse;
+  }
+
+  /** [@Description: TBO sends the same fare from several sources (Source 3 SpiceJet, 25 SpiceJetCoupon,
+   * 28 SpiceJetTBF, 6 Indigo, 30 IndigoSPLCoupon, ...) at different prices. Routes with the same
+   * flights, departure times, cabin, fare class, baggage and refundability are one fare: only the
+   * lowest OfferedFare is kept (first one on a tie). Different fare types (Saver / Max / Corporate)
+   * stay. Order of the kept routes is unchanged] **/
+  removeDuplicateFares(routes: RouteV2[]): { kept: RouteV2[]; removed: RouteV2[] } {
+    const cheapestByKey = new Map<string, RouteV2>();
+    (routes ?? []).forEach((route) => {
+      const key = this.getDuplicateFareKey(route);
+      const current = cheapestByKey.get(key);
+      if (!current || this.getOfferedFare(route) < this.getOfferedFare(current)) {
+        cheapestByKey.set(key, route);
+      }
+    });
+
+    const keptRoutes = new Set(cheapestByKey.values());
+    const kept: RouteV2[] = [];
+    const removed: RouteV2[] = [];
+    (routes ?? []).forEach((route) => (keptRoutes.has(route) ? kept : removed).push(route));
+    return { kept, removed };
+  }
+
+  /** [@Description: Same key = same fare: every segment's airline, flight number, departure date/time,
+   * cabin, fare class, check-in + cabin baggage, and the route's refundability] **/
+  getDuplicateFareKey(route: RouteV2): string {
+    /* V11 flightSegments = one Segment[] per journey (typed Segment[] in the shared interface) */
+    const segmentsPerJourney = (route?.flightSegments ?? []) as unknown as Segment[][];
+    const journeys = segmentsPerJourney.map((segments) =>
+      (segments ?? [])
+        .map((segment) =>
+          [
+            segment?.airlineCode,
+            segment?.flightNumber,
+            segment?.departure?.[0]?.date,
+            segment?.departure?.[0]?.time,
+            segment?.cabinClass,
+            segment?.supplierFareClass,
+            segment?.checkInBaggages?.[0]?.rule,
+            segment?.cabinBaggages?.[0]?.rule,
+          ].join("~"),
+        )
+        .join(">"),
+    );
+    return journeys.join("|") + "#" + route?.isRefundable;
+  }
+
+  /** [@Description: TBO OfferedFare of the route (fare shown to the user). Missing = never preferred] **/
+  getOfferedFare(route: RouteV2): number {
+    const offeredFare = Number(route?.fare?.[0]?.["OfferedFare"]);
+    return Number.isFinite(offeredFare) ? offeredFare : Number.POSITIVE_INFINITY;
   }
 
   /** [@Description: Converts one TBO result to a route] **/
