@@ -185,6 +185,45 @@ export class ProviderCancellationService {
         }
     }
 
+    /** Flight: re-check a submitted cancellation by ChangeRequestId (no new cancel). */
+    async providerCancelStatus(reqParams): Promise<CancelResponse> {
+        const { statusReq, headers, booking } = reqParams;
+
+        if (
+            !booking ||
+            !supplierReferenceIncludes(booking.supplier_reference_id, statusReq.bookingId)
+        ) {
+            throw new NotFoundException(
+                'Booking mismatch: bookingId does not match supplier reference id',
+            );
+        }
+
+        const providerCode = (booking.supplier_name || '').toUpperCase();
+        const providerConfig = await this.configService.getConfiguration({
+            supplierCode: providerCode,
+            mode: '',
+            module: 'Flight',
+        });
+        if (!providerConfig) {
+            throw new NotFoundException(
+                'Provider code is not valid, Check your provider code and try again.',
+            );
+        }
+
+        if (providerCode === 'TBO') {
+            return this.tboCancellationService.getCancelStatus({
+                statusReq,
+                providerCred: JSON.parse(providerConfig.provider_credentials),
+                headers,
+                booking,
+            });
+        }
+
+        throw new NotFoundException(
+            `Provider ${providerCode || 'UNKNOWN'} is not supported for cancellation status`,
+        );
+    }
+
     async providerCancellationCharges(reqParams) {
         const { cancelReq, headers, booking } = reqParams;
 

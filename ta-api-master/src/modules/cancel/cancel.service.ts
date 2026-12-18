@@ -94,9 +94,11 @@ export class GenericCancelService {
             return this.hotelCancelService.getHotelCancelStatus({ statusReq, headers });
         }
 
-        throw new BadRequestException(
-            'Cancel status polling is only supported for hotel. Use mode: "hotel".',
-        );
+        if (mode === 'flight') {
+            return this.flightCancelService.getCancelStatus({ statusReq, headers });
+        }
+
+        throw new BadRequestException('Invalid mode. Allowed: "flight" | "hotel"');
     }
 
     async getCancellationCharges(reqParams: { cancelReq: GenericGetCancellationChargesDto; headers: any }) {

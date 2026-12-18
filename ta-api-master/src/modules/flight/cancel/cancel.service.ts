@@ -178,7 +178,46 @@ export class CancelService {
     }
 
     /**
-     * Get cancellation charges 
+     * Re-check a submitted flight cancellation (TBO GetChangeRequestStatus only).
+     * Body: booking_id (internal UUID), bookingId (TBO), changeRequestId and/or changeRequestIds.
+     */
+    async getCancelStatus(reqParams: {
+        statusReq: {
+            booking_id: string;
+            bookingId: number | string;
+            changeRequestId?: number;
+            changeRequestIds?: number[];
+        };
+        headers: any;
+    }): Promise<CancelResponse> {
+        const { statusReq, headers } = reqParams;
+
+        if (!statusReq?.booking_id) {
+            throw new BadRequestException('booking_id is required');
+        }
+        if (!statusReq?.bookingId) {
+            throw new BadRequestException('bookingId is required');
+        }
+
+        const booking = await this.cancelRepository.findBookingByInternalIdAndTboRef({
+            booking_id: statusReq.booking_id,
+            bookingId: statusReq.bookingId,
+        });
+        if (!booking) {
+            throw new BadRequestException(
+                'Booking not found or bookingId does not match supplier reference',
+            );
+        }
+
+        return this.providerCancellationService.providerCancelStatus({
+            statusReq,
+            headers,
+            booking,
+        });
+    }
+
+    /**
+     * Get cancellation charges
      */
     async getCancellationCharges(reqParams) {
         const { cancelReq, headers } = reqParams;

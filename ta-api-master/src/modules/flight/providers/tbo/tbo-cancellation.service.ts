@@ -460,6 +460,92 @@ export class TboCancellationService {
         }
     }
 
+    /**
+     * Re-check an already-submitted flight cancellation (no new SendChangeRequest).
+     * Used by the payment service poller while TBO has the request as
+     * Unassigned / Assigned / Acknowledged / Pending (offline queue).
+     */
+    async getCancelStatus(statusRequest): Promise<CancelResponse> {
+        const { statusReq, headers, providerCred, booking } = statusRequest;
+
+        const finalResponse = new CancelResponse();
+        finalResponse.success = false;
+        finalResponse.cancellationStatus = false;
+        finalResponse.mode = 'TBO';
+
+        const changeRequestIds: number[] = (
+            Array.isArray(statusReq?.changeRequestIds) && statusReq.changeRequestIds.length
+                ? statusReq.changeRequestIds
+                : [statusReq?.changeRequestId]
+        )
+            .map((id) => Number(id))
+            .filter((id, i, arr) => Number.isFinite(id) && id > 0 && arr.indexOf(id) === i);
+
+        if (!changeRequestIds.length) {
+            throw new BadRequestException('changeRequestId is required');
+        }
+
+        try {
+            const authToken = await this.tboAuthTokenService.getAuthToken({
+                providerCred,
+                tokenReqData: statusReq,
+                headers,
+                searchReqId: booking?.search_id,
+                bookingReferenceId: booking?.booking_reference_id,
+            });
+
+            if (!authToken) {
+                throw new InternalServerErrorException('Authentication failed');
+            }
+
+            const logPrefix = `cancel-status-${Date.now()}`;
+            const cancelReqForLog = { bookingId: statusReq?.bookingId };
+
+            const statusResults: any[] = [];
+            for (const crId of changeRequestIds) {
+                statusResults.push(
+                    await this.getChangeRequestStatus({
+                        changeRequestId: crId,
+                        providerCred,
+                        authToken,
+                        headers,
+                        logPrefix,
+                        booking,
+                        cancelReq: cancelReqForLog,
+                    }),
+                );
+            }
+
+            const getStatusResult = this.combineChangeRequestStatuses(statusResults);
+
+            finalResponse.success = getStatusResult.responseStatus === 1;
+            finalResponse.cancellationStatus =
+                getStatusResult.responseStatus === 1 &&
+                getStatusResult.changeRequestStatus === CancellationStatus.Completed;
+            finalResponse.cancellationCharge = getStatusResult.cancellationCharge;
+            finalResponse.refundedAmount = getStatusResult.refundedAmount;
+            finalResponse.status = this.getCancellationStatusText(
+                getStatusResult.changeRequestStatus,
+            );
+            finalResponse.error = getStatusResult.error;
+            finalResponse.creditNoteNo = getStatusResult.creditNoteNo;
+            finalResponse.creditNoteCreatedOn = getStatusResult.creditNoteCreatedOn;
+            finalResponse.changeRequestId = changeRequestIds[0];
+            finalResponse.changeRequestIds = changeRequestIds;
+            finalResponse.traceId = getStatusResult.traceId;
+
+            return finalResponse;
+        } catch (error) {
+            console.error('[TBO-CANCEL-STATUS] ERROR OCCURRED', error);
+            finalResponse.message = error.message || 'Cancellation status check failed';
+            finalResponse.error = {
+                errorCode: -1,
+                errorMessage: error.message,
+            };
+            return finalResponse;
+        }
+    }
+
     /** Unique ChangeRequestIds from SendChangeRequest (TBO returns one per ticket). */
     private extractChangeRequestIds(response: any): number[] {
         const infos = response?.Response?.TicketCRInfo;
