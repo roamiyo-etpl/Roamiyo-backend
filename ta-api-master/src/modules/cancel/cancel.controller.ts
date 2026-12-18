@@ -65,11 +65,12 @@ export class GenericCancelController {
 
     @Post('cancel/status')
     @ApiOperation({
-        summary: 'Poll hotel cancellation status (TBO GetChangeRequestStatus)',
+        summary: 'Poll cancellation status (TBO GetChangeRequestStatus)',
         description:
-            'Hotel only. Polls TBO until Processed/Rejected or timeout. ' +
-            'Use when POST /cancel returns pendingCompletion: true. ' +
-            'See docs/hotel-cancellation-api.md.',
+            'Hotel: polls TBO until Processed/Rejected or timeout; use when POST /cancel returns pendingCompletion: true ' +
+            '(see docs/hotel-cancellation-api.md). ' +
+            'Flight: one status check for a submitted cancellation (Unassigned/Assigned/Pending); ' +
+            'send changeRequestId and optionally changeRequestIds. Response has the same shape as flight POST /cancel.',
     })
     @ApiResponse(SWG_SUCCESS_RESPONSE)
     @ApiResponse(SWG_NOT_FOUND_RESPONSE)
@@ -78,7 +79,7 @@ export class GenericCancelController {
     @ApiResponse(SWG_INTERNAL_SERVER_ERROR_RESPONSE)
     async getCancelStatus(@Body() dto: HotelCancelStatusDto, @Headers() headers: Headers) {
         if (!dto?.mode) {
-            throw new BadRequestException('mode is required ("hotel")');
+            throw new BadRequestException('mode is required ("flight" | "hotel")');
         }
         return this.cancelService.getCancelStatus({ statusReq: dto, headers });
     }

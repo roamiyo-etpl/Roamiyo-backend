@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsEnum, IsNotEmpty, IsNumber, IsOptional, IsString } from 'class-validator';
+import { IsArray, IsEnum, IsNotEmpty, IsNumber, IsOptional, IsString } from 'class-validator';
 import { CancelMode } from 'src/modules/cancel/dto/cancel.dto';
 
 export class HotelCancelStatusDto {
@@ -24,6 +24,17 @@ export class HotelCancelStatusDto {
     @IsNumber()
     @IsNotEmpty()
     changeRequestId: number;
+
+    @ApiProperty({
+        description: 'Flight only: every ChangeRequestId from POST /cancel (one per ticket). Defaults to [changeRequestId].',
+        example: [434657],
+        required: false,
+        type: [Number],
+    })
+    @IsArray()
+    @IsNumber({}, { each: true })
+    @IsOptional()
+    changeRequestIds?: number[];
 
     @ApiProperty({
         description: 'Existing cancellations row UUID (optional — speeds up DB update)',
